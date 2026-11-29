@@ -38,8 +38,8 @@ Dự án **Cognitive Wi-Fi (KHKT 2026)** chuyển đổi hạ tầng mạng tĩn
 +-------------------------------------------+      +----------------------------------------------------------+
 | - Quy hoạch cảm tính, lắp dư thừa AP      |      | - Fast Profiling, Ray-Tracing & Phân vùng Zone Role      |
 | - Kênh 36 / HE80 / Tx 20dBm / MCS 11 tĩnh | ---> | - PPO 8D-State -> 7D-Action (45,360 cấu hình RRM)        |
-| - Bufferbloat hàng đợi FIFO (P99 > 200ms) |      | - Bộ ba MAC Guard: ATF + Dynamic AQL + FQ-CoDel (<15ms)  |
-| - Phát Beacon Teacher 24/7 tốn Airtime    |      | - Zero-Disruption VAP Pruning + 802.11i RSN Baiting      |
+| - Bufferbloat hàng đợi FIFO (P99 > 200ms) |      | - Bộ ba MAC Guard: ATF + Dynamic AQL + mac80211 iTXQ    |
+| - Phát Beacon Teacher 24/7 tốn Airtime    |      | - Adaptive VAP Pruning + 802.11i RSN Baiting             |
 | - Treo Router phải rút nguồn thủ công     |      | - Dual Fail-Safe: Soft Rescue & Hard Reboot Sonoff 220V  |
 +-------------------------------------------+      +----------------------------------------------------------+
 ```
@@ -48,7 +48,7 @@ Dự án **Cognitive Wi-Fi (KHKT 2026)** chuyển đổi hạ tầng mạng tĩn
 Mọi quyết định điều phối của AI và các mô-đun tiết kiệm tài nguyên (Green AI) đều phải tuân thủ tuyệt đối các **ràng buộc vận hành cứng (Hard Constraints)**:
 - **Độ trễ đuôi phân vị thứ 99 ($\text{Latency}_{\text{P99}}$):** $\le 15.0\,\text{ms}$.
 - **Tỷ lệ mất gói đường truyền ($\text{Packet Loss}$):** $< 1.0\%$.
-- **Không gián đoạn kết nối hiện hữu:** Tuyệt đối không tắt giao diện mạng Giáo viên khi còn $\ge 1$ thiết bị giáo viên kết nối, và việc bật/tắt mạng Giáo viên không được gây rớt sóng dù chỉ `1 ms` cho mạng Học sinh.
+- **Bảo vệ phiên kết nối hiện hữu:** Tuyệt đối không tắt giao diện mạng Giáo viên khi còn $\ge 1$ thiết bị giáo viên kết nối; khi bật/tắt VAP giáo viên sẽ ưu tiên lệnh `hostapd_cli` (nếu router có cài) hoặc fallback sang `uci` + `wifi reload` có kiểm chứng trạng thái `iw dev`.
 
 ### 1.3. Mô hình Toán học Chứng minh Ưu thế Hệ thống ($M \gg N$)
 
@@ -245,11 +245,11 @@ Khi mật độ người dùng tăng vọt (ví dụ giờ ra chơi), CSMA/CA tr
      - **`WIFI_4_LEGACY` (802.11n):** Mở **5/7 vũ khí** (gọt băng thông `<= HE40`, khóa `MCS <= 7`, tắt `OBSS-PD` và tắt `Beamforming`).
 3. **Thực thi Nguyên tử `apply_ai_profile_atomic()` & Tách biệt Lệnh Áp Nóng (Zero-Downtime) vs. Lệnh Reload:**
    - Trong [`src/modules/wifi_actuators.py`](file:///home/chigguaymeovang300475/KHKT_2026_WIFI_RL/src/modules/wifi_actuators.py), lệnh `wifi reload` **chỉ được gọi khi ít nhất một trong 5 thông số UCI (`channel`, `htmode`, `beacon_int`, `he_su_beamformer`, `he_spr_non_srg_obss_pd_max_offset`) thực sự thay đổi** so với giá trị đang chạy trên Router.
-   - Hai vũ khí tinh chỉnh liên tục là **`Tx Power`** (`iw dev phy1-ap0 set txpower fixed <mBm>`) và **`HE-MCS Ceiling`** (`iw dev phy1-ap0 set bitrates he-mcs-5 1:0-<MCS> 2:0-<MCS>`) được **áp nóng trực tiếp xuống kernel `nl80211` trong 0 ms** mà không làm ngắt kết nối.
-4. **Bộ Ba Vũ khí Tầng MAC Chống Bufferbloat (`ATF + Dynamic Adaptive AQL + FQ-CoDel`):**
-   - **Airtime Fairness (ATF):** Bật trên cả UCI và `/sys/kernel/debug/ieee80211/phy1/airtime_fairness`.
-   - **Dynamic Adaptive AQL (`compute_adaptive_aql`):** Tự động siết giới hạn hàng đợi phần cứng `mt76` (`aql_txq_limit` & `aql_threshold`) xuống **`1200 us`** ngay khi phát hiện nghẽn (`p_c > 0.20` hoặc `airtime_util > 0.50` hoặc `sta_count >= 80`) để cắt đứt Bufferbloat; mở rộng lên `1600 / 2400 / 3200 us` tương ứng với `HE20 / HE40 / HE80` khi kênh thoáng để tối đa hóa ghép khung A-MPDU.
-   - **FQ-CoDel AQM:** Áp đặt hàng đợi công bằng `tc qdisc replace dev <iface> root fq_codel limit 2048 target 5ms interval 50ms ecn` trên mọi giao diện `phy1-ap*` và `br-lan`.
+   - Hai vũ khí tinh chỉnh nóng qua `nl80211` là **`Tx Power`** (`iw phy <phyN> set txpower fixed <mBm>` / `iw dev <iface> set txpower fixed <mBm>`) và **`HE-MCS Ceiling`** (`iw dev <iface> set bitrates he-mcs-5 1:0-<MCS> 2:0-<MCS>`) giúp tránh kích hoạt tái cấu hình toàn cục khi chỉ điều chỉnh tham số không đòi hỏi `wifi reload` (hệ thống đọc lại trạng thái sau áp dụng để xác minh mức công suất phát thực tế trên từng phần cứng `mt76`).
+4. **Bộ Ba Cơ Chế Tầng MAC Chống Bufferbloat (`ATF + Dynamic Adaptive AQL + mac80211 iTXQ FQ-CoDel`):**
+   - **Airtime Fairness (`airtime_flags`):** Cấu hình cờ điều phối công bằng Airtime tại `/sys/kernel/debug/ieee80211/phy1/airtime_flags` (và nhánh `phy0` tương ứng).
+   - **Dynamic Adaptive AQL (`compute_adaptive_aql`):** Tự động siết giới hạn hàng đợi phần cứng `mt76` trên các Access Category (`aql_txq_limit` theo định dạng 3 cột `<ac> <low_us> <high_us>`, `ac in 1 2 3`, cùng `aql_threshold` một số nguyên đơn) về mức thấp **`1200 us`** ngay khi phát hiện nghẽn (`p_c > 0.20` hoặc `airtime_util > 0.50` hoặc `sta_count >= 80`) để cắt giảm Bufferbloat; mở rộng lên `1600 / 2400 / 3200 us` tương ứng với `HE20 / HE40 / HE80` khi kênh thoáng để tận dụng ghép khung A-MPDU.
+   - **mac80211 iTXQ FQ-CoDel:** Trên firmware OpenWrt tối giản (không cài gói userspace `tc`), nhân Linux `mac80211` với `aql_enable=1` đã tích hợp sẵn cơ chế hàng đợi công bằng `iTXQ` kiểu FQ-CoDel ở tầng driver/firmware nhằm phân tách luồng và giới hạn tồn đọng khung truyền.
 5. **Bộ lọc Trễ Vùng Chết Đa Vũ khí (Multi-Weapon Schmitt-Trigger Deadband Hysteresis) & Chống CCI Đa AP:**
    - Trong [`src/rl_agent/deploy_hil_agent.py`](file:///home/chigguaymeovang300475/KHKT_2026_WIFI_RL/src/rl_agent/deploy_hil_agent.py), `HILCoordinator` phân bổ kênh trực giao giữa nhiều AP (`occupied_channels`), cách ly kênh nhiễu trong `30 phút` (`CHANNEL_QUARANTINE_SEC = 1800`), và yêu cầu xác nhận `DEBOUNCE_CYCLES = 2` cùng thời gian neo tối thiểu `MIN_DWELL_CYCLES = 3` trước khi cho phép `wifi reload` (tự động bỏ qua trễ khi xảy ra tình huống khẩn cấp `p_c > 0.60` hoặc `noise_floor > -70 dBm`).
 
@@ -361,7 +361,7 @@ KHKT_2026_WIFI_RL/
 │   ├── modules/
 │   │   ├── telemetry.py                     # Cảm biến Dual-Mode (OpenWrt SSH Dual-Band & Scapy USB Sniffer)
 │   │   ├── wifi_actuators.py                # Thực thi nguyên tử 7 vũ khí RRM, ATF+AQL+FQ-CoDel & VAP Pruning
-│   │   ├── beacon_bait_daemon.py            # Bơm Beacon mồi 802.11i RSN 25s & Đánh thức/Tỉa VAP 0ms gián đoạn
+│   │   ├── beacon_bait_daemon.py            # Bơm Beacon mồi 802.11i RSN 25s & Đánh thức/Tỉa VAP thích ứng
 │   │   ├── failsafe_watchdog.py             # Vệ sĩ an toàn kép (Soft Rescue SSH & Hard Reboot 220V/PoE)
 │   │   ├── sonoff_controller.py             # Điều khiển ổ cắm thông minh Sonoff S26 R2 DIY Mode (Port 8081)
 │   │   └── qoe_recorder.py                  # Daemon đo kiểm ngầm Latency P99, Jitter & Packet Loss
@@ -493,7 +493,7 @@ Sau khi thu thập dữ liệu vào `data/processed/telemetry_history.csv`, mở
 .venv/bin/python scripts/setup_network.py
 ```
 - **Tác dụng:** Đọc [`configs/network_config.yaml`](file:///home/chigguaymeovang300475/KHKT_2026_WIFI_RL/configs/network_config.yaml) và tự động SSH vào từng thiết bị:
-  - Trên **Router Master**: Cấu hình DHCP LAN, tạo mạng Onboarding cô lập (`br-onboard` `192.168.199.1/24`), bật `dnsmasq` riêng trên cổng `5353` + Firewall DNAT Captive Portal cho riêng mạng `School_Onboarding`, khởi tạo các VAP `default_radio0`, `onboarding_2g`, `default_radio1`, `teacher_5g` (kèm chuẩn chuyển vùng nhanh `802.11r` và `airtime_fairness='1'`).
+  - Trên **Router Master**: Cấu hình DHCP LAN, tạo mạng Onboarding cô lập (`br-onboard` `192.168.199.1/24`), bật `dnsmasq` riêng trên cổng `5353` + Firewall DNAT Captive Portal cho riêng mạng `School_Onboarding`, khởi tạo các VAP `default_radio0`, `onboarding_2g`, `default_radio1`, `teacher_5g` (kèm chuẩn chuyển vùng nhanh `802.11r` và gán `he_bss_color` riêng biệt theo từng AP).
   - Trên các **Dumb AP**: Chuyển cổng WAN nhập vào `br-lan`, trỏ Gateway/DNS về Master, tắt DHCP/Firewall cục bộ để trở thành điểm phát sóng thuần túy đồng bộ漫游 `802.11r`.
 
 ---
@@ -550,9 +550,9 @@ Mở **4 cửa sổ Terminal** riêng biệt (hoặc chạy dưới dạng dịc
 ### 7.5. Bước 3: Triển khai `beacon_bait_daemon.py`, Packet Injection 25s & Chiến thuật Zero-Disruption VAP Pruning Mạng Giáo viên
 
 #### 1. Bản chất kỹ thuật: Tại sao phải tắt hẳn giao diện VAP thay vì chỉ ẩn SSID (`hidden=1`)?
-Nếu chỉ cấu hình ẩn tên mạng (`uci set wireless.teacher_5g.hidden='1'`), Router vẫn phát khung quản lý Beacon đều đặn mỗi `100 ms` với trường SSID rỗng, tiếp tục tiêu tốn Airtime vô ích. Để tiết kiệm **100% Beacon Airtime** khi không có giáo viên mà **không làm gián đoạn mạng Học sinh**, hàm `prune_unused_ssid()` trong [`src/modules/wifi_actuators.py`](file:///home/chigguaymeovang300475/KHKT_2026_WIFI_RL/src/modules/wifi_actuators.py#L219-L288) tìm đúng giao diện ảo của mạng Giáo viên (ví dụ `VAP_IF=phy1-ap1`) và dùng trực tiếp giao thức điều khiển socket của `hostapd`:
-- **Khi tỉa (tắt) mạng Giáo viên:** `hostapd_cli -i "$VAP_IF" disable` (tắt hoàn toàn BSS `teacher_5g` trong **0 ms**, tuyệt đối không gọi `wifi reload` toàn cục nên mạng Học sinh `phy1-ap0` không bị rớt sóng dù chỉ 1 gói tin).
-- **Khi đánh thức (bật) mạng Giáo viên:** `hostapd_cli -i "$VAP_IF" enable` (hoặc fallback `ubus call network reload` / `wifi up radio1` nếu BSS chưa từng được khởi tạo).
+Nếu chỉ cấu hình ẩn tên mạng (`uci set wireless.teacher_5g.hidden='1'`), Router vẫn phát khung quản lý Beacon đều đặn mỗi `100 ms` với trường SSID rỗng, tiếp tục tiêu tốn Airtime. Để tiết kiệm Beacon Airtime khi không có giáo viên, hàm `prune_unused_ssid()` trong [`src/modules/wifi_actuators.py`](file:///home/chigguaymeovang300475/KHKT_2026_WIFI_RL/src/modules/wifi_actuators.py) tìm đúng giao diện ảo của mạng Giáo viên (ví dụ `VAP_IF=phy1-ap1`) và áp dụng cơ chế hai tầng tùy năng lực firmware:
+- **Đường chính trên OpenWrt mặc định (`uci` + `wifi reload`):** Đặt `wireless.teacher_5g.disabled='1'` (khi tỉa) hoặc `'0'` (khi đánh thức), gọi `uci commit wireless && wifi reload`, rồi kiểm tra lặp tối đa `20 giây` bằng `iw dev` để xác nhận interface đã biến mất hoặc xuất hiện trở lại (lưu ý: `wifi reload` có thể gây gián đoạn thoáng qua cho trạm đang kết nối — cần đo thực tế trên phần cứng).
+- **Nhánh tùy chọn khi có `hostapd_cli`:** Nếu router có cài gói `hostapd-utils`, ưu tiên `hostapd_cli -i "$VAP_IF" disable` / `enable` trước khi fallback sang `uci` + `wifi reload`.
 
 #### 2. Quản lý Danh sách Đặc quyền `mac_vip_list.json` & Cổng Onboarding (`src/onboarding/app.py`)
 Danh sách địa chỉ MAC thiết bị của Giáo viên được lưu tại [`data/processed/mac_vip_list.json`](file:///home/chigguaymeovang300475/KHKT_2026_WIFI_RL/data/processed/mac_vip_list.json) và tài khoản đăng nhập lưu tại [`configs/teacher_db.json`](file:///home/chigguaymeovang300475/KHKT_2026_WIFI_RL/configs/teacher_db.json) (`{"GV001": "pass123", "GV002": "pass123"}`). Có 2 cách cập nhật danh sách này:

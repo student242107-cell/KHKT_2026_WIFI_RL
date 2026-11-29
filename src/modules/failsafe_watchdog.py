@@ -153,9 +153,11 @@ def soft_reset_ap(ap_ip):
     CỨU HỘ MỀM (SOFT RESCUE):
     Khôi phục Safe-fallback Profile cho CẢ 2 BĂNG TẦN trên Xiaomi AX3000T:
     - radio0 (2.4GHz / phy0-ap0): Kênh 1, HE20, TxPower 14dBm, Beacon 100ms
-    - radio1 (5GHz   / phy1-ap0): Kênh 36, HE20 (chống nghẽn), TxPower 16dBm, Beacon 100ms
-    - Mở khóa trần tốc độ MCS (Auto Rate Adaptation) trên cả phy0-ap0 và phy1-ap0.
+    - radio1 (5GHz   / phy1-ap0): Kênh 36, HE20 (chống nghẽn), TxPower 16dBm, Beacon 100ms, BF=1, xóa OBSS-PD override
+    - Khôi phục AQL mặc định (5000/12000, threshold 24000), airtime_flags=3 và mở khóa trần MCS trên phy0/phy1.
     """
+    from src.modules.radio_utils import parse_iw_info
+
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     try:
@@ -163,31 +165,50 @@ def soft_reset_ap(ap_ip):
         ssh.connect(ap_ip, port=SSH_PORT, username=ROUTER_USER, password=ROUTER_PASS, timeout=5)
 
         rescue_cmd = (
-            # 1. Khôi phục cấu hình an toàn cho radio0 (2.4 GHz)
-            "uci set wireless.radio0.disabled='0' && "
-            "uci set wireless.radio0.channel='1' && "
-            "uci set wireless.radio0.htmode='HE20' && "
-            "uci set wireless.radio0.txpower='14' && "
-            "uci set wireless.radio0.beacon_int='100' && "
-
-            # 2. Khôi phục cấu hình an toàn cho radio1 (5 GHz)
-            "uci set wireless.radio1.disabled='0' && "
-            "uci set wireless.radio1.channel='36' && "
-            "uci set wireless.radio1.htmode='HE20' && "
-            "uci set wireless.radio1.txpower='16' && "
-            "uci set wireless.radio1.beacon_int='100' && "
-
-            # 3. Áp dụng cấu hình UCI và mở khóa bộ giới hạn MCS trên cả 2 card mạng
-            "uci commit wireless && wifi reload && sleep 2 && "
-            "iw dev phy0-ap0 set bitrates 2>/dev/null || true && "
-            "iw dev phy1-ap0 set bitrates 2>/dev/null || true"
+            "uci set wireless.radio0.disabled='0'; "
+            "uci set wireless.radio0.channel='1'; "
+            "uci set wireless.radio0.htmode='HE20'; "
+            "uci set wireless.radio0.txpower='14'; "
+            "uci set wireless.radio0.beacon_int='100'; "
+            "uci set wireless.radio1.disabled='0'; "
+            "uci set wireless.radio1.channel='36'; "
+            "uci set wireless.radio1.htmode='HE20'; "
+            "uci set wireless.radio1.txpower='16'; "
+            "uci set wireless.radio1.beacon_int='100'; "
+            "uci set wireless.radio1.he_su_beamformer='1'; "
+            "uci -q delete wireless.radio1.he_spr_sr_control || true; "
+            "uci -q delete wireless.radio1.he_spr_non_srg_obss_pd_max_offset || true; "
+            "uci commit wireless; "
+            "wifi reload; "
+            "i=0; "
+            "while [ $i -lt 25 ]; do "
+            "  if iw dev phy1-ap0 info 2>/dev/null | grep -q 'channel 36 '; then break; fi; "
+            "  sleep 1; i=$((i + 1)); "
+            "done; "
+            "for P in 0 1; do "
+            "  D=/sys/kernel/debug/ieee80211/phy$P; "
+            "  if [ -d \"$D\" ]; then "
+            "    for ac in 0 1 2 3; do echo \"$ac 5000 12000\" > \"$D/aql_txq_limit\" 2>/dev/null || true; done; "
+            "    echo 24000 > \"$D/aql_threshold\" 2>/dev/null || true; "
+            "    echo 3 > \"$D/airtime_flags\" 2>/dev/null || true; "
+            "  fi; "
+            "done; "
+            "iw dev phy0-ap0 set bitrates 2>/dev/null || true; "
+            "iw dev phy1-ap0 set bitrates 2>/dev/null || true; "
+            "iw dev phy1-ap0 info"
         )
 
-        _, stdout, _ = ssh.exec_command(rescue_cmd)
-        stdout.channel.recv_exit_status()  # Đợi lệnh chạy xong hoàn toàn trên Router
-        log_failsafe_event(ap_ip, level="SOFT", reason="DualBand_SafeFallback_Restored")
-        logging.info(f"✅ [SOFT-RESCUE SUCCESS] Đã khôi phục radio0 & radio1 trên AP {ap_ip} về trạng thái an toàn!")
-        return True
+        _, stdout, _ = ssh.exec_command(rescue_cmd, timeout=40)
+        rc = stdout.channel.recv_exit_status()
+        out = stdout.read().decode("utf-8", errors="ignore")
+        iw_info = parse_iw_info(out)
+        ok = (rc == 0) and (iw_info.get("channel") == 36)
+        if ok:
+            log_failsafe_event(ap_ip, level="SOFT", reason="DualBand_SafeFallback_Restored")
+            logging.info(f"✅ [SOFT-RESCUE SUCCESS] Đã khôi phục radio0 & radio1 trên AP {ap_ip} (verified CH36)!")
+        else:
+            logging.error(f"⚠️ [SOFT-RESCUE UNVERIFIED] AP {ap_ip} rc={rc}, iw_info={iw_info}")
+        return ok
     except Exception as e:
         logging.error(f"[SOFT-RESCUE FAILED] AP {ap_ip} đã treo cứng (Kernel Panic / Mất SSH): {e}")
         return False

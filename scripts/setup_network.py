@@ -1,8 +1,15 @@
 import os
+import sys
 import yaml
 import paramiko
 import logging
 from dotenv import load_dotenv
+
+_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
+from src.modules.radio_utils import bss_color_for_ip
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - [PROVISIONING] - %(levelname)s - %(message)s")
 
@@ -37,10 +44,10 @@ def run_ssh_script(ip, commands, node_name):
         exit_code = stdout.channel.recv_exit_status()
         if exit_code == 0:
             logging.info(f"✅ Đã cấu hình thành công {node_name} ({ip})!")
-        else:
-            err_msg = stderr.read().decode("utf-8", errors="ignore")
-            logging.warning(f"⚠️ {node_name} ({ip}) trả về mã {exit_code}: {err_msg}")
-        return True
+            return True
+        err_msg = stderr.read().decode("utf-8", errors="ignore")
+        logging.warning(f"⚠️ {node_name} ({ip}) trả về mã {exit_code}: {err_msg}")
+        return False
     except Exception as e:
         logging.error(f"❌ Không thể kết nối tới {node_name} ({ip}): {e}")
         return False
@@ -48,7 +55,7 @@ def run_ssh_script(ip, commands, node_name):
         ssh.close()
 
 
-def build_wireless_commands(ssid_suffix="", zone_type="classroom"):
+def build_wireless_commands(ssid_suffix="", zone_type="classroom", he_bss_color=8):
     """
     Quy hoạch Virtual BSSID/SSID thông minh theo Phân vùng (Zone Role):
     - classroom: Bật Student (5G+2.4G) + Bật Onboarding (2.4G) + Tắt tạm Teacher (5G) chờ kích hoạt động.
@@ -63,6 +70,7 @@ def build_wireless_commands(ssid_suffix="", zone_type="classroom"):
     onboard_disabled = "1" if is_office else "0"
     teacher_disabled = "0" if is_office else "1"  # Phòng học mặc định tỉa (ẩn) mạng Teacher khi chưa có GV
     txpower_5g = "12" if is_office else "20"      # Phòng GV giới hạn 12dBm để không lọt Beacon ra hành lang
+    bss_color = int(max(1, min(63, int(he_bss_color))))
 
     return [
         # 1. Cấu hình Phần cứng Radio0 (2.4GHz) & Mạng Học sinh 2.4GHz
@@ -70,6 +78,7 @@ def build_wireless_commands(ssid_suffix="", zone_type="classroom"):
         "uci set wireless.radio0.band='2g'",
         "uci set wireless.radio0.channel='6'",
         "uci set wireless.radio0.htmode='HE20'",
+        f"uci set wireless.radio0.he_bss_color='{bss_color}'",
         "uci set wireless.default_radio0.device='radio0'",
         "uci set wireless.default_radio0.mode='ap'",
         "uci set wireless.default_radio0.network='lan'",
@@ -77,8 +86,8 @@ def build_wireless_commands(ssid_suffix="", zone_type="classroom"):
         f"uci set wireless.default_radio0.encryption='{WIFI_ENC}'",
         f"uci set wireless.default_radio0.key='{WIFI_PASS}'",
         f"uci set wireless.default_radio0.disabled='{student_disabled}'",
-        "uci set wireless.radio0.airtime_fairness='1'",
-        "uci set wireless.default_radio0.airtime_fairness='1'",
+        "uci -q delete wireless.radio0.airtime_fairness || true",
+        "uci -q delete wireless.default_radio0.airtime_fairness || true",
 
         # 2. Tạo Virtual AP 'onboarding_2g' trên Radio0 (Mạng Mở cho Giáo viên đăng ký MAC lần đầu)
         "uci set wireless.onboarding_2g=wifi-iface",
@@ -96,6 +105,7 @@ def build_wireless_commands(ssid_suffix="", zone_type="classroom"):
         "uci set wireless.radio1.channel='36'",
         "uci set wireless.radio1.htmode='HE40'",
         f"uci set wireless.radio1.txpower='{txpower_5g}'",
+        f"uci set wireless.radio1.he_bss_color='{bss_color}'",
         "uci set wireless.default_radio1.device='radio1'",
         "uci set wireless.default_radio1.mode='ap'",
         "uci set wireless.default_radio1.network='lan'",
@@ -107,8 +117,8 @@ def build_wireless_commands(ssid_suffix="", zone_type="classroom"):
         "uci set wireless.default_radio1.ft_over_ds='0'",
         "uci set wireless.default_radio1.ft_psk_generate_local='1'",
         f"uci set wireless.default_radio1.disabled='{student_disabled}'",
-        "uci set wireless.radio1.airtime_fairness='1'",
-        "uci set wireless.default_radio1.airtime_fairness='1'",
+        "uci -q delete wireless.radio1.airtime_fairness || true",
+        "uci -q delete wireless.default_radio1.airtime_fairness || true",
 
         # 4. Tạo Virtual AP 'teacher_5g' trên Radio1 (Mạng Ưu tiên Giáo viên - Dynamic SSID Pruning)
         "uci set wireless.teacher_5g=wifi-iface",
@@ -123,7 +133,7 @@ def build_wireless_commands(ssid_suffix="", zone_type="classroom"):
         "uci set wireless.teacher_5g.ft_over_ds='0'",
         "uci set wireless.teacher_5g.ft_psk_generate_local='1'",
         f"uci set wireless.teacher_5g.disabled='{teacher_disabled}'",
-        "uci set wireless.teacher_5g.airtime_fairness='1'",
+        "uci -q delete wireless.teacher_5g.airtime_fairness || true",
 
         "uci commit wireless"
     ]
@@ -197,7 +207,7 @@ def provision_master_node(node, gateway_ip):
         "uci set firewall.onboard_to_lan=forwarding",
         "uci set firewall.onboard_to_lan.src='onboard'",
         "uci set firewall.onboard_to_lan.dest='lan'",
-        "uci set firewall.@zone[0].masq='1'",
+        "[ \"$(uci -q get firewall.@zone[0].name)\" = \"lan\" ] && uci set firewall.@zone[0].masq='1' && uci set firewall.@zone[0].masq_src='192.168.199.0/24' || true",
         
         # --- DNS HIJACKING CHỈ DÀNH RIÊNG CHO MẠNG ONBOARD (Cổng 53 -> 5353) ---
         # Tuyệt đối không ảnh hưởng tới KHKT_Testbed 5GHz/2.4GHz
@@ -226,10 +236,14 @@ def provision_master_node(node, gateway_ip):
 
         # --- KHỞI ĐỘNG BỘ PHÂN GIẢI DNS CÔ LẬP CHO ONBOARD (PORT 5353) & LƯU VÀO RC.LOCAL ---
         "sed -i '/5353/d' /etc/rc.local",
-        "sed -i 's|^exit 0|killall -9 dnsmasq_onboard 2>/dev/null; /usr/sbin/dnsmasq --port=5353 --listen-address=192.168.199.1 --bind-interfaces --address=/#/192.168.199.1 --no-resolv --no-hosts\\nexit 0|' /etc/rc.local",
-        "killall -9 dnsmasq_onboard 2>/dev/null || true",
+        "sed -i 's|^exit 0|kill $(pgrep -f \"dnsmasq --port=5353\") 2>/dev/null || true; /usr/sbin/dnsmasq --port=5353 --listen-address=192.168.199.1 --bind-interfaces --address=/#/192.168.199.1 --no-resolv --no-hosts\\nexit 0|' /etc/rc.local",
+        "kill $(pgrep -f 'dnsmasq --port=5353') 2>/dev/null || true",
         "pgrep -f 'dnsmasq.*5353' || /usr/sbin/dnsmasq --port=5353 --listen-address=192.168.199.1 --bind-interfaces --address=/#/192.168.199.1 --no-resolv --no-hosts",
-    ] + build_wireless_commands(node.get("ssid_suffix", ""), zone_type) + ["wifi reload"]
+    ] + build_wireless_commands(
+        node.get("ssid_suffix", ""),
+        zone_type,
+        he_bss_color=node.get("he_bss_color", bss_color_for_ip(node["ip"])),
+    ) + ["wifi reload"]
 
     run_ssh_script(node["ip"], cmds, f"[MASTER - {zone_type.upper()}] {node['name']}")
 
@@ -254,7 +268,11 @@ def provision_dumb_ap_node(node, gateway_ip):
         "/etc/init.d/odhcpd disable || true",
         "/etc/init.d/firewall stop || true",
         "/etc/init.d/firewall disable || true",
-    ] + build_wireless_commands(node.get("ssid_suffix", ""), zone_type) + [
+    ] + build_wireless_commands(
+        node.get("ssid_suffix", ""),
+        zone_type,
+        he_bss_color=node.get("he_bss_color", bss_color_for_ip(node["ip"])),
+    ) + [
         "/etc/init.d/network reload",
         "wifi reload"
     ]

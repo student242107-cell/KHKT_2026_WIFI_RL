@@ -144,12 +144,17 @@ def get_client_mac(ip):
     except Exception:
         pass
 
-    # Fallback: Hỏi trực tiếp bảng ARP & DHCP Leases trên Router Master
+    # Fallback: Hỏi trực tiếp bảng ARP & DHCP Leases trên Router Master (và quét mọi interface phát ONBOARD_SSID)
     try:
         cmd = (
             f"awk '$1==\"{ip}\" && $4!=\"00:00:00:00:00:00\" {{print toupper($4)}}' /proc/net/arp; "
             f"awk '$3==\"{ip}\" {{print toupper($2)}}' /tmp/dhcp.leases; "
-            "iw dev phy0-ap1 station dump 2>/dev/null | awk '/^Station/{print toupper($2)}'; "
+            "for dev in $(iw dev | awk '$1==\"Interface\"{print $2}'); do "
+            "  ssid=$(iw dev \"$dev\" info 2>/dev/null | awk '$1==\"ssid\"{$1=\"\"; sub(/^ /, \"\"); print}'); "
+            f"  if [ \"$ssid\" = \"{ONBOARD_SSID}\" ]; then "
+            "    iw dev \"$dev\" station dump 2>/dev/null | awk '/^Station/{print toupper($2)}'; "
+            "  fi; "
+            "done; "
             "awk '$3 ~ /^192\\.168\\.199\\./ {print toupper($2)}' /tmp/dhcp.leases | tail -n 1"
         )
         out = actuators._exec_ssh_output(ROUTER_IP, ROUTER_USER, ROUTER_PASS, cmd)
@@ -166,7 +171,7 @@ def activate_teacher_ssid_and_kick(mac_address):
     """
     Chu trình khép kín sau khi Giáo viên nhận mật khẩu (sau 6 giây):
     1. Bật ngay mạng 'teacher_5g' (School_Teacher) trên các AP phòng học.
-    2. Đá thiết bị khỏi mạng 'School_Onboarding' để điện thoại chuyển sang 'School_Teacher'.
+    2. Đá thiết bị khỏi mạng 'School_Onboarding' qua ubus hostapd del_client (fallback `iw dev station del`).
     """
     try:
         node_ips = [ROUTER_IP]
@@ -176,16 +181,17 @@ def activate_teacher_ssid_and_kick(mac_address):
                 nodes = cfg.get("network_topology", {}).get("nodes", [])
                 node_ips = [n["ip"] for n in nodes if n.get("zone_type", "classroom") == "classroom"] or [ROUTER_IP]
 
+        mac_lower = str(mac_address).lower()
         for ip in node_ips:
             print(f"[*] Đang đánh thức mạng '{TEACHER_SSID}' trên AP {ip} cho GV ({mac_address})...")
             actuators.prune_unused_ssid(ip, ROUTER_USER, ROUTER_PASS, vap_section="teacher_5g", disable=False)
 
-            # Tìm đúng interface đang phát School_Onboarding (VD: phy0-ap1) để kick client
             kick_cmd = (
                 "for dev in $(iw dev | awk '$1==\"Interface\"{print $2}'); do "
-                f"  ssid=$(iw dev $dev info | awk '$1==\"ssid\"{{print $2}}'); "
+                "  ssid=$(iw dev \"$dev\" info 2>/dev/null | awk '$1==\"ssid\"{$1=\"\"; sub(/^ /, \"\"); print}'); "
                 f"  if [ \"$ssid\" = \"{ONBOARD_SSID}\" ]; then "
-                f"    iw dev $dev station del {mac_address} 2>/dev/null; "
+                f"    ubus call \"hostapd.$dev\" del_client '{{\"addr\":\"{mac_lower}\",\"reason\":5,\"deauth\":true,\"ban_time\":0}}' 2>/dev/null "
+                f"      || iw dev \"$dev\" station del {mac_lower} 2>/dev/null || true; "
                 "  fi; "
                 "done"
             )
@@ -245,7 +251,13 @@ def captive_portal(path):
 
         if gv_id in teacher_db and teacher_db[gv_id] == password:
             client_ip = request.remote_addr
-            client_mac = get_client_mac(client_ip) or "D4:53:2A:VIP:01"
+            client_mac = get_client_mac(client_ip)
+            if not client_mac:
+                return render_template_string(
+                    LOGIN_TEMPLATE,
+                    teacher_ssid=TEACHER_SSID,
+                    error="Không xác định được thiết bị, vui lòng thử lại!"
+                )
 
             with open(VIP_MAC_FILE, 'r') as f:
                 vip_list = json.load(f)

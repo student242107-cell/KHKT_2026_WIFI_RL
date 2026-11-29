@@ -22,6 +22,7 @@ from scapy.layers.dot11 import (
 import yaml
 
 import src.modules.wifi_actuators as actuators
+from src.modules.radio_utils import list_usable_channels, set_monitor_channel
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - [BEACON-BAIT] - %(message)s")
 
@@ -109,26 +110,10 @@ def get_vip_macs(vip_file: str = VIP_MAC_FILE) -> Set[str]:
 
 
 def _probe_supported_channels(iface: str) -> List[int]:
-    """Dò các kênh thực sự được card USB Wi-Fi hỗ trợ qua iwlist; fallback về [1, 6, 11]."""
-    try:
-        res = subprocess.run(
-            ["iwlist", iface, "frequency"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        ch_found = []
-        for m in re.findall(r"Channel\s+0*(\d+)", res.stdout):
-            c = int(m)
-            if c in (1, 6, 11) or c in NON_DFS_5G_CHANNELS:
-                if c not in ch_found:
-                    ch_found.append(c)
-        if ch_found:
-            return ch_found
-    except Exception:
-        pass
-    return [1, 6, 11]
+    """Dò các kênh thực sự được card USB Wi-Fi hỗ trợ (loại bỏ disabled & no-IR/DFS); fallback [1, 6, 11]."""
+    ch_found = list_usable_channels(iface, allow_no_ir=False)
+    filtered = [c for c in ch_found if c in (1, 6, 11) or c in NON_DFS_5G_CHANNELS]
+    return filtered if filtered else [1, 6, 11]
 
 
 def _read_latest_ap_5g_channels(log_path: str = AI_ACTIONS_LOG) -> List[int]:
@@ -194,17 +179,7 @@ def build_ieee80211_bait_beacon(
 
 
 def _set_iface_channel(iface: str, ch: int) -> bool:
-    try:
-        res = subprocess.run(
-            ["iwconfig", iface, "channel", str(int(ch))],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-        return res.returncode == 0
-    except Exception:
-        return False
+    return set_monitor_channel(iface, ch)
 
 
 # ==========================================

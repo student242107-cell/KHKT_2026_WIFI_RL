@@ -22,6 +22,7 @@ from src.envs.digital_twin_env import (
     resolve_valid_5g_channel_and_bw,
 )
 from src.modules import wifi_actuators as actuators
+from src.modules.radio_utils import bss_color_for_ip
 
 PROCESSED_DATA_PATH = "data/processed/per_ap_state.json"
 CONFIG_PATH = "configs/network_config.yaml"
@@ -184,7 +185,7 @@ class RealRouterEnv(gym.Env):
         )
 
         # Thực thi đầy đủ cả 7 vũ khí RRM xuống phần cứng OpenWrt
-        actuators.apply_ai_profile_atomic(
+        hw_ok = actuators.apply_ai_profile_atomic(
             ap_ip=self.target_ap_ip,
             username=self.router_user,
             password=self.router_pass,
@@ -198,8 +199,9 @@ class RealRouterEnv(gym.Env):
             aql_limit=adaptive_aql,
             enable_atf=True,
             obss_pd_offset=cfg["obss_pd_offset"],
+            he_bss_color=bss_color_for_ip(self.target_ap_ip),
         )
-        actuators.apply_mcs_ceiling(
+        mcs_ok = actuators.apply_mcs_ceiling(
             self.target_ap_ip,
             self.router_user,
             self.router_pass,
@@ -230,7 +232,13 @@ class RealRouterEnv(gym.Env):
         self.previous_action = exec_act.copy()
         self.last_obs = new_state.copy()
         terminated = bool(self.current_step >= self.max_steps)
-        info = {"exec_action": exec_act, "physics_metrics": phys_metrics, "config": cfg}
+        info = {
+            "exec_action": exec_act,
+            "physics_metrics": phys_metrics,
+            "config": cfg,
+            "hw_apply_ok": bool(hw_ok and mcs_ok),
+            "hw_report": actuators.LAST_APPLY_REPORT.get(self.target_ap_ip),
+        }
         return new_state, float(phys_metrics["reward"]), terminated, False, info
 
 

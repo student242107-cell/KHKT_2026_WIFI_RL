@@ -1,11 +1,18 @@
 import os
 import re
 import socket
+import sys
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import yaml
 import paramiko
 from dotenv import load_dotenv
+
+_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
+from src.modules.radio_utils import bss_color_for_ip, parse_iw_dev_interfaces
 
 load_dotenv()
 
@@ -55,22 +62,34 @@ def inspect_openwrt_node(ip):
     iw_out = parts[1]
 
     # Trích xuất cặp Interface và địa chỉ MAC (BSSID) thực tế từ 'iw dev'
-    # Bắt chính xác cấu trúc: Interface <name> ... addr <mac>
-    iface_blocks = re.findall(
-        r"Interface\s+([^\s]+)\s+.*?addr\s+([0-9a-fA-F:]{17})",
-        iw_out,
-         flags=re.DOTALL
-    )
-
+    # Ưu tiên tường minh interface chính `-ap0` (hoặc `wlan0`/`wlan1`), tránh ghi nhầm VAP `phy0-ap1`
+    ifaces = parse_iw_dev_interfaces(iw_out)
     bssid_5g = None
     bssid_2g = None
+    fallback_5g = None
+    fallback_2g = None
 
-    for iface_name, mac_addr in iface_blocks:
-        mac_upper = mac_addr.upper()
-        if "phy1" in iface_name or "wlan1" in iface_name:
-            bssid_5g = mac_upper
-        elif "phy0" in iface_name or "wlan0" in iface_name:
-            bssid_2g = mac_upper
+    for item in ifaces:
+        iface_name = item.get("name", "")
+        mac_upper = item.get("addr")
+        phy_num = item.get("phy")
+        if not mac_upper:
+            continue
+        is_5g = (phy_num == 1) or ("phy1" in iface_name) or ("wlan1" in iface_name)
+        is_2g = (phy_num == 0) or ("phy0" in iface_name) or ("wlan0" in iface_name)
+        if is_5g:
+            if iface_name in ("phy1-ap0", "wlan1"):
+                bssid_5g = mac_upper
+            elif fallback_5g is None:
+                fallback_5g = mac_upper
+        elif is_2g:
+            if iface_name in ("phy0-ap0", "wlan0"):
+                bssid_2g = mac_upper
+            elif fallback_2g is None:
+                fallback_2g = mac_upper
+
+    bssid_5g = bssid_5g or fallback_5g
+    bssid_2g = bssid_2g or fallback_2g
 
     if not bssid_5g and not bssid_2g:
         return None
@@ -134,6 +153,7 @@ def build_and_save_yaml(discovered_nodes, master_ip, subnet_mask="255.255.255.0"
             "ssid_suffix": ssid_suffix,
             "bssid_5g": bssid_5g,
             "bssid_2g": bssid_2g,
+            "he_bss_color": bss_color_for_ip(ip),
         })
 
         if bssid_5g:

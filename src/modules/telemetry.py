@@ -14,6 +14,8 @@ from dotenv import load_dotenv
 from scapy.all import sniff
 from scapy.layers.dot11 import Dot11, Dot11Beacon, RadioTap
 
+from src.modules.radio_utils import set_monitor_channel
+
 load_dotenv()
 
 CHANNELS = (1, 6, 11, 36, 40, 44, 48, 149, 153, 157, 161, 165)
@@ -24,6 +26,13 @@ LEGACY_HISTORY_COLUMNS = HISTORY_COLUMNS[:-1]
 
 GATEWAY_MAC = "00:15:5d:d8:73:d3".upper()
 CONFIG_PATH = "configs/network_config.yaml"
+
+
+def parse_station_rssi(station_raw: str) -> list:
+    """Trích xuất riêng dòng `signal: -51 ...` từ `iw dev <if> station dump`, bỏ qua `signal avg` / `last ack signal`."""
+    if not station_raw:
+        return []
+    return [float(x) for x in re.findall(r"^\s*signal:\s*(-?\d+)", station_raw, re.MULTILINE)]
 
 
 def select_active_channels(beacon_counts, channels=CHANNELS, max_channels=2):
@@ -62,7 +71,7 @@ class SmartChannelHopper:
                 self._beacon_counts[channel] += 1
 
     def _set_channel(self, ch):
-        os.system(f"iwconfig {self.iface_mon} channel {ch}")
+        set_monitor_channel(self.iface_mon, ch)
         self._current_channel = ch
 
     def run(self):
@@ -198,7 +207,7 @@ class MultiAPTelemetryETL:
         stations = re.findall(r"Station ([0-9a-fA-F:]{17})", station_raw)
         sta_count = len(stations)
 
-        rssi_vals = [float(x) for x in re.findall(r"signal:\s*([-\d]+)\s*\[?", station_raw)]
+        rssi_vals = parse_station_rssi(station_raw)
         avg_rssi = float(np.mean(rssi_vals)) if rssi_vals else -90.0
 
         tx_pkts = sum(int(x) for x in re.findall(r"tx packets:\s*(\d+)", station_raw))

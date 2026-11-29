@@ -31,6 +31,7 @@ from src.envs.digital_twin_env import (
 )
 from src.modules import qoe_recorder
 from src.modules import wifi_actuators as actuators
+from src.modules.radio_utils import bss_color_for_ip
 from src.utils.logger import AILogger
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -79,6 +80,73 @@ def load_ap_map(band: str, config_path: str = CONFIG_PATH) -> Dict[str, str]:
     except Exception as e:
         logging.error(f"Lỗi đọc file cấu hình mạng {config_path}: {e}")
         return {}
+
+
+def load_ap_colors(config_path: str = CONFIG_PATH) -> Dict[str, int]:
+    """Đọc map `ip -> he_bss_color` từ `configs/network_config.yaml`, fallback `bss_color_for_ip(ip)`."""
+    colors: Dict[str, int] = {}
+    try:
+        with open(config_path, "r") as file:
+            config = yaml.safe_load(file) or {}
+            topo = config.get("network_topology", {})
+            for node in topo.get("nodes", []):
+                ip = node.get("ip")
+                if ip:
+                    col = node.get("he_bss_color")
+                    colors[ip] = int(col) if col is not None else bss_color_for_ip(ip)
+    except Exception:
+        pass
+    return colors
+
+
+def load_gateway_ip(default_ip: str = "192.168.2.1", config_path: str = CONFIG_PATH) -> str:
+    try:
+        with open(config_path, "r") as file:
+            config = yaml.safe_load(file) or {}
+            return str(config.get("network_topology", {}).get("gateway_ip", default_ip))
+    except Exception:
+        return default_ip
+
+
+def resolve_wireless_qoe_target(ap_ip: str, iface: str, gateway_ip: str) -> str:
+    """
+    Xác định mục tiêu đo RTT QoE đi qua chặng vô tuyến:
+      1. Ưu tiên `.env QOE_TARGET_IP` nếu đã chỉ định IP điện thoại/STA testbed.
+      2. Nếu chưa có, SSH vào AP lấy MAC STA đầu tiên đang kết nối trên `<iface>`, rồi tra IP trong
+         `/proc/net/arp` & `/tmp/dhcp.leases` của `gateway_ip`.
+      3. Nếu không tìm được STA nào, fallback `gateway_ip` kèm cảnh báo đo RTT có dây.
+    """
+    env_target = os.getenv("QOE_TARGET_IP", "").strip()
+    if env_target:
+        logging.info(f"[QoE] Sử dụng mục tiêu vô tuyến từ QOE_TARGET_IP={env_target}")
+        return env_target
+
+    try:
+        sta_out = actuators._exec_ssh_output(
+            ap_ip, USER, PWD or "",
+            f"iw dev {iface} station dump 2>/dev/null | awk '/^Station/{{print toupper($2)}}' | head -n1",
+            timeout=6,
+        )
+        sta_mac = sta_out.strip().upper()
+        if sta_mac:
+            lookup_cmd = (
+                f"awk 'toupper($4)==\"{sta_mac}\" && $1!=\"\" {{print $1; exit}}' /proc/net/arp; "
+                f"awk 'toupper($2)==\"{sta_mac}\" {{print $3; exit}}' /tmp/dhcp.leases"
+            )
+            ip_out = actuators._exec_ssh_output(gateway_ip, USER, PWD or "", lookup_cmd, timeout=6)
+            for ln in ip_out.splitlines():
+                cand = ln.strip()
+                if cand and cand.count(".") == 3:
+                    logging.info(f"[QoE] Đã tự động dò STA vô tuyến {sta_mac} -> IP={cand} để đo RTT chặng Wi-Fi.")
+                    return cand
+    except Exception as e:
+        logging.warning(f"[QoE] Lỗi dò STA vô tuyến: {e}")
+
+    logging.warning(
+        f"[QoE] Chưa có QOE_TARGET_IP và chưa thấy STA Wi-Fi hoạt động; tạm dùng {gateway_ip} "
+        f"(Cảnh báo: QoE đang đo RTT có dây, không phản ánh chặng vô tuyến!)."
+    )
+    return gateway_ip
 
 
 def load_ppo_agent(model_path: str = MODEL_PATH) -> PPO:
@@ -183,6 +251,7 @@ def execute_ai_action_for_ap(
     target_iface: str,
     ai_logger: Optional[AILogger] = None,
     dry_run: bool = False,
+    he_bss_color: Optional[int] = None,
 ) -> bool:
     try:
         cfg = decode_action_for_band(action_array, band=band)
@@ -218,7 +287,10 @@ def execute_ai_action_for_ap(
                 aql_limit=adaptive_aql,
                 enable_atf=True,
                 obss_pd_offset=cfg["obss_pd_offset"],
+                he_bss_color=he_bss_color,
             )
+            if not success:
+                logging.error(f"   [HIL-FAIL {target_ip}] Chi tiết thực thi: {actuators.LAST_APPLY_REPORT.get(target_ip)}")
             actuators.apply_mcs_ceiling(target_ip, USER, PWD, target_iface, cfg["mcs_ceiling"])
 
         if ai_logger is not None:
@@ -384,7 +456,8 @@ def main(argv: Optional[List[str]] = None):
 
     target_radio = "radio1" if args.band == "5G" else "radio0"
     target_iface = "phy1-ap0" if args.band == "5G" else "phy0-ap0"
-    logging.info(f"Đã nạp bản đồ mạng ({args.band}): {len(ap_map)} APs -> {ap_map}")
+    ap_colors = load_ap_colors()
+    logging.info(f"Đã nạp bản đồ mạng ({args.band}): {len(ap_map)} APs -> {ap_map} | BSS Colors: {ap_colors}")
 
     print("=========================================================")
     print(f"   HIL AGENT - PURE PPO + STATEFUL GUARDRAIL ({args.band} / {args.hardware})")
@@ -398,9 +471,11 @@ def main(argv: Optional[List[str]] = None):
         logging.critical(f"[X] Lỗi nạp mô hình PPO hoặc khởi tạo Coordinator: {e}")
         return
 
-    gateway_ip = list(ap_map.values())[0] if ap_map else "192.168.2.1"
-    qoe_recorder.start(gateway_ip=gateway_ip, interval=args.interval, ping_count=10)
-    logging.info("[QoE] Recorder đang ghi dữ liệu -> Xem biểu đồ: python visualize_qoe.py")
+    first_ap_ip = list(ap_map.values())[0] if ap_map else "192.168.2.1"
+    gateway_ip = load_gateway_ip(default_ip=first_ap_ip)
+    qoe_target = gateway_ip if args.dry_run else resolve_wireless_qoe_target(first_ap_ip, target_iface, gateway_ip)
+    qoe_recorder.start(gateway_ip=qoe_target, interval=args.interval, ping_count=10)
+    logging.info(f"[QoE] Recorder đang ghi dữ liệu (target={qoe_target}) -> Xem biểu đồ: python visualize_qoe.py")
 
     while True:
         try:
@@ -436,6 +511,7 @@ def main(argv: Optional[List[str]] = None):
                     target_iface=target_iface,
                     ai_logger=ai_logger,
                     dry_run=args.dry_run,
+                    he_bss_color=ap_colors.get(target_ip),
                 ):
                     coordinator.previous_actions[bssid] = action.copy()
                     coordinator.pending_actions.pop(bssid, None)
