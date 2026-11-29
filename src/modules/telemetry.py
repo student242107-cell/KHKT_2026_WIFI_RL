@@ -19,10 +19,7 @@ load_dotenv()
 CHANNELS = (1, 6, 11, 36, 40, 44, 48, 149, 153, 157, 161, 165)
 CHANNEL_SCAN_SECONDS = 30
 CHANNEL_DWELL_SECONDS = 0.5
-HISTORY_COLUMNS = [
-    "Timestamp", "Hour", "Minute", "AP_MAC", "avg_rssi", "p_c",
-    "retry_rate", "airtime_util", "sta_count", "Zone",
-]
+HISTORY_COLUMNS = ["Timestamp", "Hour", "Minute", "AP_MAC", "avg_rssi", "p_c", "retry_rate", "airtime_util", "sta_count", "Zone",]
 LEGACY_HISTORY_COLUMNS = HISTORY_COLUMNS[:-1]
 
 GATEWAY_MAC = "00:15:5d:d8:73:d3".upper()
@@ -43,8 +40,8 @@ def select_active_channels(beacon_counts, channels=CHANNELS, max_channels=2):
 
 class SmartChannelHopper:
     def __init__(self, iface_mon, all_channels=CHANNELS,
-                 scan_duration=CHANNEL_SCAN_SECONDS,
-                 dwell_time=CHANNEL_DWELL_SECONDS):
+                scan_duration=CHANNEL_SCAN_SECONDS,
+                dwell_time=CHANNEL_DWELL_SECONDS):
         self.iface_mon = iface_mon
         self.all_channels = list(all_channels)
         self.scan_duration = scan_duration
@@ -521,14 +518,14 @@ class MultiAPTelemetryETL:
         Handler Dual-Sensing: Kết hợp PHY Preamble Sensing + MAC-Layer Sensing.
 
         Tầng PHY (US Patent 10,637,706 B2):
-          - Đọc cờ RL-SIG qua Radiotap bit 27 (L_SIG) để xác nhận khung Wi-Fi 6
-          - Phân loại HE_MU (OFDMA) vs HE_SU vs VHT vs HT vs LEGACY
-          - Trích xuất Noise Floor (dBm_AntNoise)
+        - Đọc cờ RL-SIG qua Radiotap bit 27 (L_SIG) để xác nhận khung Wi-Fi 6
+        - Phân loại HE_MU (OFDMA) vs HE_SU vs VHT vs HT vs LEGACY
+        - Trích xuất Noise Floor (dBm_AntNoise)
 
         Tầng MAC:
-          - Đếm Data Frame, Retry Frame, ACK Frame
-          - Phân luồng Internet vs Local traffic
-          - Đo RSSI (dBm_AntSignal)
+        - Đếm Data Frame, Retry Frame, ACK Frame
+        - Phân luồng Internet vs Local traffic
+        - Đo RSSI (dBm_AntSignal)
         """
         if not pkt.haslayer(Dot11):
             return
