@@ -30,6 +30,27 @@ HISTORY_COLUMNS = [
 LEGACY_HISTORY_COLUMNS = HISTORY_COLUMNS[:-1]
 CONFIG_PATH = "configs/network_config.yaml"
 
+def parse_station_rssi(station_raw, min_dbm=-100.0, max_dbm=-15.0):
+    """Trích xuất danh sách RSSI hợp lệ (dBm) từ đầu ra `iw station dump`."""
+    rssi_vals = []
+    # Neo đầu dòng (?m)^\s* để chỉ bắt đúng dòng `signal:`, bỏ qua `signal avg:` hay `last ack signal:`
+    for match in re.findall(r"(?m)^\s*signal:\s*(-?\d+)", station_raw):
+        val = float(match)
+        if min_dbm <= val <= max_dbm:
+            rssi_vals.append(val)
+    return rssi_vals
+
+
+def freq_mhz_to_channel(freq_mhz):
+    """Quy đổi tần số trung tâm (MHz) từ `iw survey dump` sang số kênh Wi-Fi 2.4GHz/5GHz."""
+    if freq_mhz == 2484:
+        return 14
+    if 2412 <= freq_mhz <= 2472:
+        return (freq_mhz - 2407) // 5
+    if 5180 <= freq_mhz <= 5885:
+        return (freq_mhz - 5000) // 5
+    return None
+
 class MultiAPTelemetryETL:
     def __init__(self, mode="openwrt", iface_mon="wlan0mon", zone="Unspecified",
                 poll_interval=3, scan_time=usb_sniffer.CHANNEL_SCAN_SECONDS, etl_interval=30):
@@ -160,16 +181,23 @@ class MultiAPTelemetryETL:
         # Tách riêng từng khối Survey data của từng kênh để không bị nhảy dòng Regex
         active_time, busy_time = 0, 0
         noise_floor = -95.0
+        channel = None
         survey_blocks = survey_raw.split("Survey data from")
         for blk in survey_blocks:
             if "[in use]" in blk:
+                freq_m = re.search(r"frequency:\s*(\d+)\s*MHz", blk)
+                if freq_m:
+                    channel = freq_mhz_to_channel(int(freq_m.group(1)))
+
                 act_m = re.search(r"channel active time:\s*(\d+)", blk)
                 bsy_m = re.search(r"channel busy time:\s*(\d+)", blk)
                 rx_m = re.search(r"channel receive time:\s*(\d+)", blk)
                 tx_m = re.search(r"channel transmit time:\s*(\d+)", blk)
                 noise_m = re.search(r"noise:\s*([-\d]+)", blk)
                 if noise_m:
-                    noise_floor = float(noise_m.group(1))
+                    nf_val = float(noise_m.group(1))
+                    if -120.0 <= nf_val <= -20.0:
+                        noise_floor = nf_val
                 if act_m:
                     active_time = int(act_m.group(1))
                     raw_busy = int(bsy_m.group(1)) if bsy_m else 0
@@ -191,7 +219,7 @@ class MultiAPTelemetryETL:
         if not prev:
             return None
 
-        d_tx = max(1, tx_pkts - prev["tx_pkts"])
+        d_tx = max(0, tx_pkts - prev["tx_pkts"])
         d_rx = max(0, rx_pkts - prev["rx_pkts"])
         d_retries = max(0, tx_retries - prev["tx_retries"])
         d_failed = max(0, tx_failed - prev["tx_failed"])
@@ -277,6 +305,8 @@ class MultiAPTelemetryETL:
             ),
             "total_packets": d_tx + d_rx,
             "retry_packets": d_retries,
+            "band": band_label,
+            "channel": channel if channel is not None else band_label,
         }
 
     def _poll_openwrt_node_dualband(self, node):
