@@ -14,7 +14,10 @@ from dotenv import load_dotenv
 from scapy.all import sniff
 from scapy.layers.dot11 import Dot11, Dot11Beacon, RadioTap
 
-import usb_sniffer
+try:
+    from src.modules import usb_sniffer
+except ImportError:
+    import usb_sniffer
 
 load_dotenv()
 

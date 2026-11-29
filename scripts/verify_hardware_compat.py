@@ -1,5 +1,6 @@
 """Kiểm chứng độ tương thích phần cứng thực tế OpenWrt (`mt76`) & Sonoff S26AI."""
 import argparse
+import csv
 import json
 import os
 import re
@@ -288,12 +289,80 @@ def run_active_checks(ip: str, user: str, pwd: str) -> Dict[str, Any]:
     return results
 
 
+def _write_csv_summary(full_report: Dict[str, Any], csv_path: str) -> None:
+    """Xuất bảng tóm tắt kiểm chứng phần cứng ra file CSV song song với JSON."""
+    headers = [
+        "AP_IP",
+        "OpenWrt_Release",
+        "Channel_5G",
+        "Width_MHz",
+        "TxPower_dBm",
+        "STA_Count_5G",
+        "Noise_Floor_dBm",
+        "AQL_BE",
+        "Has_Hostapd_CLI",
+        "Hot_TxPower_Pass",
+        "AQL_Readback_Pass",
+        "MCS_Ceiling_Pass",
+        "Full_Profile_Pass",
+        "VAP_Pruning_Pass",
+        "Warnings",
+    ]
+    out_dir = os.path.dirname(csv_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+
+    def _test_status(tests_dict: Dict[str, Any], key: str) -> str:
+        if not tests_dict or key not in tests_dict:
+            return "SKIPPED"
+        entry = tests_dict[key]
+        if entry.get("skipped"):
+            return "SKIPPED"
+        return "PASS" if entry.get("pass") else "FAIL"
+
+    with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(headers)
+        for ip, ap_data in full_report.get("aps", {}).items():
+            ro = ap_data.get("readonly", {})
+            phy1 = ro.get("phy1_info", {})
+            obs5 = ro.get("observed_5g", {})
+            aql_be = ro.get("aql_table", {}).get("BE")
+            rel_line = ""
+            for ln in str(ro.get("release", "")).splitlines():
+                if ln.startswith("DISTRIB_DESCRIPTION="):
+                    rel_line = ln.split("=", 1)[1].strip("'\"")
+                    break
+            has_cli = "hostapd_cli" in str(ro.get("tools", ""))
+
+            tests = ap_data.get("active", {}).get("tests", {})
+            warnings_list = tests.get("full_profile_reload", {}).get("report", {}).get("warnings", [])
+            writer.writerow([
+                ip,
+                rel_line,
+                phy1.get("channel", ""),
+                phy1.get("width_mhz", ""),
+                phy1.get("txpower_dbm", ""),
+                obs5.get("sta_count", ""),
+                obs5.get("noise_floor_dbm", ""),
+                f"{aql_be[0]}/{aql_be[1]}" if isinstance(aql_be, (list, tuple)) and len(aql_be) == 2 else "",
+                has_cli,
+                _test_status(tests, "hot_txpower_17dbm"),
+                _test_status(tests, "aql_readback"),
+                _test_status(tests, "mcs_ceiling_7"),
+                _test_status(tests, "full_profile_reload"),
+                _test_status(tests, "vap_pruning"),
+                "; ".join(str(w) for w in warnings_list),
+            ])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kiểm chứng độ tương thích phần cứng OpenWrt/mt76 & Sonoff")
     parser.add_argument("--ip", type=str, default="", help="IP AP (hoặc danh sách cách nhau dấu phẩy). Mặc định đọc từ network_config.yaml")
     parser.add_argument("--active", action="store_true", help="Chạy kiểm thử ghi cấu hình thật rồi tự khôi phục snapshot UCI")
     parser.add_argument("--sonoff", action="store_true", help="Kiểm tra kết nối đọc thông tin Sonoff S26AI (/zeroconf/info)")
     parser.add_argument("--out", type=str, default=DEFAULT_OUT, help="File JSON lưu báo cáo chi tiết")
+    parser.add_argument("--csv-out", type=str, default="", help="File CSV lưu bảng tóm tắt (mặc định đổi đuôi từ --out sang .csv)")
     args = parser.parse_args()
 
     user = os.getenv("ROUTER_USER", "root")
@@ -327,10 +396,16 @@ def main() -> None:
         report["sonoff"] = {"ip": plug.ip, "port": plug.port, "reachable": info is not None, "info": info}
         print(f"\n=== [SONOFF /zeroconf/info] === {report['sonoff']}")
 
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    out_dir = os.path.dirname(args.out)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
-    print(f"\n[+] Đã lưu báo cáo kiểm chứng phần cứng tại: {args.out}")
+    print(f"\n[+] Đã lưu báo cáo kiểm chứng phần cứng JSON tại: {args.out}")
+
+    csv_path = args.csv_out.strip() if args.csv_out else (os.path.splitext(args.out)[0] + ".csv")
+    _write_csv_summary(report, csv_path)
+    print(f"[+] Đã lưu bảng tóm tắt kiểm chứng phần cứng CSV tại: {csv_path}")
 
 
 if __name__ == "__main__":

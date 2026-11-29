@@ -1,18 +1,40 @@
+# =====================================================================
+# Cognitive Wi-Fi (KHKT 2026) — Edge Server Python Dependencies
+# Cài đặt nhanh: pip install -r requirements.txt
+# =====================================================================
+
+# --- 1. Core Reinforcement Learning & Deep Learning ---
+torch>=2.0.0
 stable-baselines3>=2.0.0
 gymnasium>=0.28.1
-paramiko>=3.3.0
-netmiko>=4.4.0,<5.0
-scapy>=2.5.0
 numpy>=1.24.0
-requests>=2.31.0
-python-dotenv>=1.0.0,<2.0.0
-Flask>=3.0.0
-streamlit>=1.40,<2.0
-plotly>=5.24,<7.0
-matplotlib>=3.7.0
-seaborn>=0.13.0
+scipy>=1.10.0
 pandas>=2.0.0
-scikit-learn>=1.5,<2.0
-pyyaml>=6.0
+scikit-learn>=1.5.0
+
+# --- 2. Networking, SSH & Hardware Control ---
+paramiko>=3.3.0
+netmiko>=4.4.0
+scapy>=2.5.0
+requests>=2.31.0
 openwrt-ubus-client==0.1.0
 zeroconf>=0.131.0
+
+# --- 3. Web Portal, Dashboard & Visualization ---
+Flask>=3.0.0
+streamlit>=1.40.0
+plotly>=5.24.0
+matplotlib>=3.7.0
+seaborn>=0.13.0
+pillow>=10.0.0
+opencv-python-headless>=4.8.0
+
+# --- 4. Configuration & Jupyter Notebooks ---
+python-dotenv>=1.0.0
+pyyaml>=6.0
+ipykernel>=6.25.0
+jupyter>=1.0.0
+
+# Ghi chú tùy chọn cho Bài toán 1 (FDTD trường điện từ):
+# `meep` trong `notebooks/meep_wifi_sim.ipynb` và `notebooks/01_topology_raytracing.ipynb`
+# cần cài qua Conda/Mamba: `conda install -c conda-forge pymeep`

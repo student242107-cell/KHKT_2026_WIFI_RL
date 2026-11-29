@@ -217,19 +217,25 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Security
+# Security & Environment secrets (keep .env.example tracked)
 .env
+.env.*
+!.env.example
 
-# Models & Data (Quá nặng cho GitHub, giám khảo chỉ cần xem code)
-saved_models/*.zip
+# Models & Runtime Data (Quá nặng cho GitHub; người dùng tự train từ notebook)
+saved_models/*
+!saved_models/.gitkeep
+notebooks/KHKT_training_digital_twin_8DState_7DAct/**/*.zip
 data/raw/*
+!data/raw/.gitkeep
 data/processed/*
+!data/processed/.gitkeep
 
 # Python caches
 __pycache__/
 *.py[cod]
 
-# Streamlit/Notebook checkpoints
+# Streamlit/Notebook checkpoints & USB driver/WSL build artifacts
 .ipynb_checkpoints/
 .streamlit/
 8821au-20210708/
