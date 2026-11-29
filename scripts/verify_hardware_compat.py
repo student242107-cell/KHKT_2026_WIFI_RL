@@ -90,7 +90,9 @@ def inspect_ap_readonly(ip: str, user: str, pwd: str) -> Dict[str, Any]:
         "echo '===MURU==='; head -n 80 /sys/kernel/debug/ieee80211/phy1/mt76/muru_stats 2>/dev/null || echo 'MISSING'; "
         "echo '===TXSTATS==='; head -n 60 /sys/kernel/debug/ieee80211/phy1/mt76/tx_stats 2>/dev/null || echo 'MISSING'; "
         "echo '===HESPR==='; grep -rn 'he_spr' /usr/share/schema /lib/netifd /usr/share/hostap /usr/share/ucode 2>/dev/null | head -n 20 || true; "
-        "echo '===HAPD==='; grep -E '^(channel|beacon_int|he_bss_color|he_su_beamformer|he_spr_sr_control|he_spr_non_srg_obss_pd_max_offset|he_oper_chwidth|vht_oper_chwidth)=' /var/run/hostapd-phy1.conf 2>/dev/null || true; "
+        "echo '===HAPD==='; grep -E '^(channel|beacon_int|he_bss_color|he_su_beamformer|he_mu_beamformer|vht_capab|he_spr_sr_control|he_spr_non_srg_obss_pd_max_offset|he_oper_chwidth|vht_oper_chwidth)=' /var/run/hostapd-phy1.conf 2>/dev/null || true; "
+        "echo '===PKGS==='; (apk info 2>/dev/null || opkg list-installed 2>/dev/null) | grep -E '^(wpad|hostapd|iw|dnsmasq|firewall|dropbear|kmod-mt76)' || true; "
+        "echo '===OVERLAY==='; df -h /overlay 2>/dev/null || true; "
         "echo '===TOOLS==='; which hostapd_cli tc pgrep pkill ubus jsonfilter 2>&1 || true; "
         "echo '===UBUS_HAPD==='; ubus list 'hostapd.*' 2>/dev/null || true; "
         "echo '===TXP==='; "
@@ -150,6 +152,8 @@ def inspect_ap_readonly(ip: str, user: str, pwd: str) -> Dict[str, Any]:
         "he_spr_schema": sec.get("HESPR", ""),
         "tools": sec.get("TOOLS", ""),
         "ubus_hostapd": sec.get("UBUS_HAPD", ""),
+        "installed_pkgs": sec.get("PKGS", ""),
+        "overlay_df": sec.get("OVERLAY", ""),
         "txp_debugfs": sec.get("TXP", ""),
         "release": sec.get("RELEASE", ""),
     }
@@ -157,7 +161,7 @@ def inspect_ap_readonly(ip: str, user: str, pwd: str) -> Dict[str, Any]:
 
 def run_active_checks(ip: str, user: str, pwd: str) -> Dict[str, Any]:
     snap_cmd = (
-        "for k in channel htmode txpower beacon_int he_su_beamformer he_bss_color he_spr_sr_control he_spr_non_srg_obss_pd_max_offset; do "
+        "for k in channel htmode txpower beacon_int he_su_beamformer he_mu_beamformer su_beamformer mu_beamformer he_bss_color he_spr_sr_control he_spr_non_srg_obss_pd_max_offset; do "
         "  echo \"$k=$(uci -q get wireless.radio1.$k)\"; "
         "done; "
         "echo \"teacher_disabled=$(uci -q get wireless.teacher_5g.disabled)\""
@@ -248,7 +252,19 @@ def run_active_checks(ip: str, user: str, pwd: str) -> Dict[str, Any]:
     finally:
         # Khoi phuc snapshot goc
         restore_cmds = []
-        for k in ("channel", "htmode", "txpower", "beacon_int", "he_su_beamformer", "he_bss_color", "he_spr_sr_control", "he_spr_non_srg_obss_pd_max_offset"):
+        for k in (
+            "channel",
+            "htmode",
+            "txpower",
+            "beacon_int",
+            "he_su_beamformer",
+            "he_mu_beamformer",
+            "su_beamformer",
+            "mu_beamformer",
+            "he_bss_color",
+            "he_spr_sr_control",
+            "he_spr_non_srg_obss_pd_max_offset",
+        ):
             v = snap.get(k, "")
             if v:
                 restore_cmds.append(f"uci set wireless.radio1.{k}='{v}'")

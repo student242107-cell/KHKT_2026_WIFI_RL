@@ -255,3 +255,25 @@ def bss_color_for_ip(ip: str) -> int:
     except Exception:
         last_octet = 1
     return (last_octet % 63) + 1
+
+
+def parse_airtime_flags(text: str) -> Optional[int]:
+    """
+    Phân tích nội dung `/sys/kernel/debug/ieee80211/phy*/airtime_flags`:
+      - Chuỗi rỗng `""` (nhân mac80211 khi cờ = 0) -> `0`
+      - Chuỗi số nguyên thuần (`"3"`, `"0"`) -> `int`
+      - Dạng bitmask nhãn (`"AIRTIME_TX\\t(1)\\nAIRTIME_RX\\t(2)"`) -> bitwise-OR các số trong ngoặc (`3`).
+    """
+    s = (text or "").strip()
+    if s == "":
+        return 0
+    if re.fullmatch(r"\d+", s):
+        return int(s)
+
+    masks = [int(m) for m in re.findall(r"\((\d+)\)", s)]
+    if masks:
+        val = 0
+        for m in masks:
+            val |= m
+        return val
+    return None
