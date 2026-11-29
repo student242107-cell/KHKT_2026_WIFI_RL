@@ -14,100 +14,31 @@ from dotenv import load_dotenv
 from scapy.all import sniff
 from scapy.layers.dot11 import Dot11, Dot11Beacon, RadioTap
 
-from src.modules.radio_utils import set_monitor_channel
+import usb_sniffer
 
 load_dotenv()
 
-CHANNELS = (1, 6, 11, 36, 40, 44, 48, 149, 153, 157, 161, 165)
-CHANNEL_SCAN_SECONDS = 30
-CHANNEL_DWELL_SECONDS = 0.5
-HISTORY_COLUMNS = ["Timestamp", "Hour", "Minute", "AP_MAC", "avg_rssi", "p_c", "retry_rate", "airtime_util", "sta_count", "Zone",]
+HISTORY_COLUMNS = [
+    # 10 cột lõi tương thích ngược (RL State + Time-series Heatmap)
+    "Timestamp", "Hour", "Minute", "AP_MAC", "avg_rssi",
+    "p_c", "retry_rate", "airtime_util", "sta_count", "Zone",
+    # 4 cột ngữ cảnh PHY/MAC từ usb_sniffer
+    "SSID", "Channel", "total_packets", "retry_packets",
+    # 1 cột định danh nguồn thu thập ("openwrt" / "usb_sniffer" / ...)
+    "Source_Mode",
+]
 LEGACY_HISTORY_COLUMNS = HISTORY_COLUMNS[:-1]
-
-GATEWAY_MAC = "00:15:5d:d8:73:d3".upper()
 CONFIG_PATH = "configs/network_config.yaml"
 
-
-def parse_station_rssi(station_raw: str) -> list:
-    """Trích xuất riêng dòng `signal: -51 ...` từ `iw dev <if> station dump`, bỏ qua `signal avg` / `last ack signal`."""
-    if not station_raw:
-        return []
-    return [float(x) for x in re.findall(r"^\s*signal:\s*(-?\d+)", station_raw, re.MULTILINE)]
-
-
-def select_active_channels(beacon_counts, channels=CHANNELS, max_channels=2):
-    channel_order = {channel: index for index, channel in enumerate(channels)}
-    active = [
-        channel for channel in channels
-        if beacon_counts.get(channel, 0) > 0
-    ]
-    return sorted(
-        active,
-        key=lambda channel: (-beacon_counts[channel], channel_order[channel]),
-    )[:max_channels]
-
-
-class SmartChannelHopper:
-    def __init__(self, iface_mon, all_channels=CHANNELS,
-                scan_duration=CHANNEL_SCAN_SECONDS,
-                dwell_time=CHANNEL_DWELL_SECONDS):
-        self.iface_mon = iface_mon
-        self.all_channels = list(all_channels)
-        self.scan_duration = scan_duration
-        self.dwell_time = dwell_time
-        self._beacon_counts = {ch: 0 for ch in self.all_channels}
-        self._lock = threading.Lock()
-        self._phase = "discovery"
-        self._pinned_channels = []
-        self._current_channel = None
-
-    @property
-    def current_channel(self):
-        return self._current_channel
-
-    def record_beacon(self, channel):
-        with self._lock:
-            if self._phase == "discovery" and channel in self._beacon_counts:
-                self._beacon_counts[channel] += 1
-
-    def _set_channel(self, ch):
-        set_monitor_channel(self.iface_mon, ch)
-        self._current_channel = ch
-
-    def run(self):
-        print(f"[📡] Smart Channel Hopper khởi động trên {self.iface_mon}")
-        scan_start = time.time()
-        while (time.time() - scan_start) < self.scan_duration:
-            for ch in self.all_channels:
-                if (time.time() - scan_start) >= self.scan_duration:
-                    break
-                self._set_channel(ch)
-                time.sleep(self.dwell_time)
-
-        with self._lock:
-            self._pinned_channels = select_active_channels(
-                self._beacon_counts, self.all_channels
-            )
-            self._phase = "pinned"
-
-        if not self._pinned_channels:
-            self._pinned_channels = list(self.all_channels)
-            print(f"[⚠️] Không phát hiện beacon! Giữ nguyên {len(self.all_channels)} kênh.")
-        else:
-            print(f"[✅] Phase 2: Channel Pinning — khóa kênh: {self._pinned_channels}")
-
-        while True:
-            for ch in self._pinned_channels:
-                self._set_channel(ch)
-                time.sleep(self.dwell_time)
-
-
 class MultiAPTelemetryETL:
-    def __init__(self, mode="openwrt", iface_mon="wlan0mon", zone="Unspecified", poll_interval=3):
+    def __init__(self, mode="openwrt", iface_mon="wlan0mon", zone="Unspecified",
+                poll_interval=3, scan_time=usb_sniffer.CHANNEL_SCAN_SECONDS, etl_interval=30):
         self.mode = mode
         self.iface_mon = iface_mon
         self.zone = zone
         self.poll_interval = poll_interval
+        self.scan_time = scan_time
+        self.etl_interval = etl_interval
 
         self.raw_tshark_path = "data/raw/tshark_raw.txt"
         self.processed_json_path = "data/processed/per_ap_state.json"
@@ -117,21 +48,22 @@ class MultiAPTelemetryETL:
         os.makedirs(os.path.dirname(self.processed_json_path), exist_ok=True)
         self._ensure_history_csv()
 
-        self.ap_stats = {}
-        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.sniffer = None
+        self._worker_thread = None
 
         self.router_user = os.getenv("ROUTER_USER", "root")
         self.router_pass = os.getenv("ROUTER_PASS", "")
         self.nodes = self._load_nodes_from_yaml()
         self.prev_openwrt_counters = {}
 
-        if self.mode == "scapy":
-            self._hopper = SmartChannelHopper(
-                iface_mon=self.iface_mon,
-                all_channels=CHANNELS,
-                scan_duration=CHANNEL_SCAN_SECONDS,
-                dwell_time=CHANNEL_DWELL_SECONDS,
+        if self.mode == "usb_sniffer":
+            self.sniffer = usb_sniffer.USBSniffer(
+                iface=self.iface_mon,
+                scan_duration=self.scan_time,
             )
+        elif self.mode != "openwrt":
+            raise ValueError(f"Mode thu thập không hỗ trợ: {self.mode}")
 
     def _load_nodes_from_yaml(self):
         if not os.path.exists(CONFIG_PATH):
@@ -156,22 +88,27 @@ class MultiAPTelemetryETL:
 
     def _ensure_history_csv(self):
         if not os.path.exists(self.history_csv_path) or os.path.getsize(self.history_csv_path) == 0:
-            with open(self.history_csv_path, mode="w", newline="") as file:
+            with open(self.history_csv_path, mode="w", newline="", encoding="utf-8") as file:
                 csv.writer(file).writerow(HISTORY_COLUMNS)
             return
 
-        with open(self.history_csv_path, mode="r", newline="") as source:
-            reader = csv.reader(source)
-            existing_columns = next(reader, None)
+        with open(self.history_csv_path, mode="r", newline="", encoding="utf-8") as source:
+            reader = csv.DictReader(source)
+            existing_columns = reader.fieldnames
             if existing_columns == HISTORY_COLUMNS:
                 return
-            if existing_columns == LEGACY_HISTORY_COLUMNS:
+            if existing_columns:
                 temp_path = f"{self.history_csv_path}.tmp"
-                with open(temp_path, mode="w", newline="") as destination:
-                    writer = csv.writer(destination)
-                    writer.writerow(HISTORY_COLUMNS)
+                with open(temp_path, mode="w", newline="", encoding="utf-8") as destination:
+                    writer = csv.DictWriter(
+                        destination,
+                        fieldnames=HISTORY_COLUMNS,
+                        restval="",
+                        extrasaction="ignore",
+                    )
+                    writer.writeheader()
                     for row in reader:
-                        writer.writerow(row + [""])
+                        writer.writerow(row)
                 os.replace(temp_path, self.history_csv_path)
 
     def _save_outputs(self, final_json_data, now):
@@ -181,7 +118,7 @@ class MultiAPTelemetryETL:
         with open(self.processed_json_path, "w") as f:
             json.dump(final_json_data, f, indent=2)
 
-        with open(self.history_csv_path, mode="a", newline="") as file:
+        with open(self.history_csv_path, mode="a", newline="", encoding="utf-8") as file:
             writer = csv.writer(file)
             timestamp_str = now.strftime("%Y-%m-%d %H:%M:%S")
             for bssid, data in final_json_data.items():
@@ -196,6 +133,11 @@ class MultiAPTelemetryETL:
                     f"{data['airtime_util']:.4f}",
                     data["sta_count"],
                     self.zone,
+                    data.get("ssid", ""),
+                    data.get("channel", data.get("band", "")),
+                    data.get("total_packets", 0),
+                    data.get("retry_packets", 0),
+                    self.mode,
                 ])
 
     def _parse_iface_section(self, bssid, band_label, section_text):
@@ -332,7 +274,9 @@ class MultiAPTelemetryETL:
             "debug_info": (
                 f"[{band_label}] PPS:{pps:.0f} | d_tx:{d_tx} | d_ret:{d_retries} | "
                 f"CCA:{airtime_util:.2f} | NF:{noise_floor:.0f}dBm | OFDMA:{ofdma_ratio:.1%}"
-            )
+            ),
+            "total_packets": d_tx + d_rx,
+            "retry_packets": d_retries,
         }
 
     def _poll_openwrt_node_dualband(self, node):
@@ -387,7 +331,7 @@ class MultiAPTelemetryETL:
             f"[*] OpenWrt Dual-Band Telemetry (2.4GHz + 5GHz) đang chạy "
             f"cho {len(self.nodes)} trạm phát (Chu kỳ: {self.poll_interval}s, Zone: {self.zone})..."
         )
-        while True:
+        while not self.stop_event.is_set():
             now = datetime.now()
             is_break_time = 1 if (now.minute in range(45, 60)) else 0
             final_json_data = {}
@@ -400,6 +344,7 @@ class MultiAPTelemetryETL:
                         "minute": now.minute,
                         "is_break_time": is_break_time,
                         "zone": self.zone,
+                        "ssid": node.get("name", node["ip"]),
                     })
                     final_json_data[bssid] = metrics
                     print(
@@ -569,7 +514,7 @@ class MultiAPTelemetryETL:
 
                 # --- MAC-Layer Sensing ---
                 is_retry = (pkt.FCfield & 0x08) != 0
-                if src_mac == GATEWAY_MAC or dst_mac == GATEWAY_MAC:
+                if src_mac == usb_sniffer.GATEWAY_MAC or dst_mac == usb_sniffer.GATEWAY_MAC:
                     self.ap_stats[bssid]["internet_data"] += 1
                     if is_retry:
                         self.ap_stats[bssid]["internet_retry"] += 1
@@ -579,7 +524,7 @@ class MultiAPTelemetryETL:
                         self.ap_stats[bssid]["local_retry"] += 1
                 if hasattr(pkt, 'dBm_AntSignal'):
                     self.ap_stats[bssid]["rssi_list"].append(pkt.dBm_AntSignal)
-                if src_mac and src_mac != GATEWAY_MAC and src_mac != bssid:
+                if src_mac and src_mac != usb_sniffer.GATEWAY_MAC and src_mac != bssid:
                     self.ap_stats[bssid]["clients"].add(src_mac)
 
                 # --- PHY Preamble Sensing counters ---
@@ -617,132 +562,144 @@ class MultiAPTelemetryETL:
         except Exception:
             return 0.0, 0.0
 
-    def scapy_etl_loop(self):
-        """
-        Chu kỳ ETL tổng hợp dữ liệu Dual-Sensing (PHY Preamble + MAC Layer).
-        Mỗi 30 giây: tổng hợp, tính toán OFDMA Ratio, ghi output, reset bộ đếm.
-        """
-        print("[*] Scapy Dual-Sensing ETL Pipeline đang chạy (PHY Preamble + MAC Layer)...")
-        while True:
-            time.sleep(30)
-            with self.lock:
-                now = datetime.now()
-                is_break_time = 1 if (now.minute in range(45, 60)) else 0
-                _, global_loss = self._parse_tshark_log()
-                final_json_data = {}
+    def _process_usb_snapshot(self):
+        snapshot = self.sniffer.pop_snapshot()
+        if not snapshot:
+            return
 
-                for bssid, stats in self.ap_stats.items():
-                    total_pkts = stats["internet_data"] + stats["local_data"]
-                    if total_pkts == 0:
-                        continue
-                    internet_p_c = (stats["internet_retry"] / stats["internet_data"]) if stats["internet_data"] > 0 else 0.0
-                    local_p_c = (stats["local_retry"] / stats["local_data"]) if stats["local_data"] > 0 else 0.0
-                    blended_retry = (internet_p_c * 0.75) + (local_p_c * 0.25)
-                    p_c = min(1.0, blended_retry + global_loss)
-                    avg_rssi = float(np.mean(stats["rssi_list"])) if stats["rssi_list"] else -90.0
-                    sta_count = len(stats["clients"])
-                    airtime_util = min(1.0, (total_pkts * 1500 * 8) / (50 * 1e6))
+        now = datetime.now()
+        is_break_time = 1 if (now.minute in range(45, 60)) else 0
+        _, global_loss = self._parse_tshark_log()
+        final_json_data = {}
 
-                    # === PHY Preamble Sensing Metrics ===
-                    he_su = stats.get("he_su_frames", 0)
-                    he_mu = stats.get("he_mu_frames", 0)
-                    vht = stats.get("vht_frames", 0)
-                    ht = stats.get("ht_frames", 0)
-                    legacy = stats.get("legacy_frames", 0)
-                    rlsig = stats.get("rlsig_detected", 0)
-                    he_total = he_su + he_mu
+        for bssid, stats in snapshot.items():
+            total_pkts = stats["internet_data"] + stats["local_data"]
+            if total_pkts == 0:
+                continue
 
-                    # OFDMA Ratio: Tỷ lệ khung HE-MU (OFDMA) trên tổng khung Wi-Fi 6
-                    # Giá trị cao → Router đang dùng đa truy cập OFDMA hiệu quả
-                    ofdma_ratio = (he_mu / he_total) if he_total > 0 else 0.0
+            total_retries = stats["internet_retry"] + stats["local_retry"]
+            internet_p_c = (stats["internet_retry"] / stats["internet_data"]) if stats["internet_data"] > 0 else 0.0
+            local_p_c = (stats["local_retry"] / stats["local_data"]) if stats["local_data"] > 0 else 0.0
+            blended_retry = (internet_p_c * 0.75) + (local_p_c * 0.25)
+            p_c = min(1.0, blended_retry + global_loss)
+            avg_rssi = float(np.mean(stats["rssi_list"])) if stats["rssi_list"] else -90.0
+            sta_count = len(stats["clients"])
+            airtime_util = min(1.0, (total_pkts * 1500 * 8) / (50 * 1e6))
 
-                    # WiFi 6 Adoption: Tỷ lệ khung HE trên tổng toàn bộ
-                    he_adoption = (he_total / total_pkts) if total_pkts > 0 else 0.0
+            he_su = stats.get("he_su_frames", 0)
+            he_mu = stats.get("he_mu_frames", 0)
+            vht = stats.get("vht_frames", 0)
+            ht = stats.get("ht_frames", 0)
+            legacy = stats.get("legacy_frames", 0)
+            rlsig = stats.get("rlsig_detected", 0)
+            he_total = he_su + he_mu
 
-                    # Noise Floor trung bình
-                    nf_samples = stats.get("noise_floor_samples", [])
-                    noise_floor = float(np.mean(nf_samples)) if nf_samples else None
+            ofdma_ratio = (he_mu / he_total) if he_total > 0 else 0.0
+            he_adoption = (he_total / total_pkts) if total_pkts > 0 else 0.0
+            nf_samples = stats.get("noise_floor_samples", [])
+            noise_floor = float(np.mean(nf_samples)) if nf_samples else None
 
-                    final_json_data[bssid] = {
-                        "avg_rssi": avg_rssi,
-                        "noise_floor": round(noise_floor, 1) if noise_floor is not None else -92.0,
-                        "p_c": p_c,
-                        "retry_rate": blended_retry,
-                        "airtime_util": airtime_util,
-                        "sta_count": sta_count,
-                        "ofdma_ratio": round(ofdma_ratio, 4),
-                        "hour": now.hour,
-                        "minute": now.minute,
-                        "is_break_time": is_break_time,
-                        "zone": self.zone,
-                        "measurement_provenance": {
-                            "avg_rssi": "direct_phy_radiotap_dbm_antsignal",
-                            "noise_floor": "direct_phy_radiotap_dbm_antnoise",
-                            "p_c": "empirical_estimator_sniffed_retry_plus_tshark_loss",
-                            "ofdma_ratio": "direct_phy_radiotap_he_mu_bit24_fraction",
-                        },
-                        # PHY Preamble Sensing output
-                        "phy_sensing": {
-                            "he_su_frames": he_su,
-                            "he_mu_frames": he_mu,
-                            "vht_frames": vht,
-                            "ht_frames": ht,
-                            "legacy_frames": legacy,
-                            "rlsig_detected": rlsig,
-                            "ofdma_ratio": round(ofdma_ratio, 4),
-                            "he_adoption": round(he_adoption, 4),
-                            "noise_floor_dbm": round(noise_floor, 1) if noise_floor else None,
-                        },
-                        "debug_info": (
-                            f"Int_Drops:{internet_p_c:.2f} | Loc_Drops:{local_p_c:.2f} | "
-                            f"PHY[HE_SU:{he_su} HE_MU:{he_mu} VHT:{vht} HT:{ht} LEG:{legacy}] "
-                            f"OFDMA:{ofdma_ratio:.1%} RL-SIG:{rlsig}"
-                        )
-                    }
+            final_json_data[bssid] = {
+                "ssid": stats["ssid"],
+                "channel": stats["channel"],
+                "total_packets": total_pkts,
+                "retry_packets": total_retries,
+                "avg_rssi": avg_rssi,
+                "noise_floor": round(noise_floor, 1) if noise_floor is not None else -92.0,
+                "p_c": p_c,
+                "retry_rate": blended_retry,
+                "airtime_util": airtime_util,
+                "sta_count": sta_count,
+                "ofdma_ratio": round(ofdma_ratio, 4),
+                "hour": now.hour,
+                "minute": now.minute,
+                "is_break_time": is_break_time,
+                "zone": self.zone,
+                "measurement_provenance": {
+                    "avg_rssi": "direct_phy_radiotap_dbm_antsignal",
+                    "noise_floor": "direct_phy_radiotap_dbm_antnoise",
+                    "p_c": "empirical_estimator_sniffed_retry_plus_tshark_loss",
+                    "ofdma_ratio": "direct_phy_radiotap_he_mu_bit24_fraction",
+                },
+                "phy_sensing": {
+                    "he_su_frames": he_su,
+                    "he_mu_frames": he_mu,
+                    "vht_frames": vht,
+                    "ht_frames": ht,
+                    "legacy_frames": legacy,
+                    "rlsig_detected": rlsig,
+                    "ofdma_ratio": round(ofdma_ratio, 4),
+                    "he_adoption": round(he_adoption, 4),
+                    "noise_floor_dbm": round(noise_floor, 1) if noise_floor else None,
+                },
+                "debug_info": (
+                    f"SSID:{stats['ssid']} | CH:{stats['channel']} | "
+                    f"Int_Drops:{internet_p_c:.2f} | Loc_Drops:{local_p_c:.2f} | "
+                    f"PHY[HE_SU:{he_su} HE_MU:{he_mu} VHT:{vht} HT:{ht} LEG:{legacy}] "
+                    f"OFDMA:{ofdma_ratio:.1%} RL-SIG:{rlsig}"
+                ),
+            }
 
-                    # Log PHY Preamble Sensing kết quả
-                    nf_str = f"{noise_floor:.0f}dBm" if noise_floor else "N/A"
-                    print(
-                        f"[📡 PHY+MAC] {bssid} | "
-                        f"HE_SU:{he_su} HE_MU:{he_mu} VHT:{vht} HT:{ht} LEG:{legacy} | "
-                        f"OFDMA:{ofdma_ratio:.1%} HE%:{he_adoption:.1%} | "
-                        f"RL-SIG:{rlsig} NF:{nf_str} | "
-                        f"RSSI:{avg_rssi:.1f}dBm p_c:{p_c:.3f} STAs:{sta_count}"
-                    )
+            nf_str = f"{noise_floor:.0f}dBm" if noise_floor else "N/A"
+            print(
+                f"[📡 PHY+MAC] {bssid} ({stats['ssid']}) CH:{stats['channel']} | "
+                f"OFDMA:{ofdma_ratio:.1%} HE%:{he_adoption:.1%} RL-SIG:{rlsig} NF:{nf_str} | "
+                f"RSSI:{avg_rssi:.1f}dBm p_c:{p_c:.3f} STAs:{sta_count}"
+            )
 
-                self._save_outputs(final_json_data, now)
-                self.ap_stats.clear()
+        self._save_outputs(final_json_data, now)
+
+    def usb_sniffer_etl_loop(self):
+        """Chu kỳ ETL tổng hợp dữ liệu từ USBSniffer."""
+        print(f"[*] USB Sniffer Dual-Sensing ETL đang chạy (Chu kỳ: {self.etl_interval}s)...")
+        while not self.stop_event.is_set():
+            if self.stop_event.wait(self.etl_interval):
+                break
+            self._process_usb_snapshot()
 
     def start(self):
         if self.mode == "openwrt":
-            threading.Thread(target=self.openwrt_polling_loop, daemon=True).start()
-        else:
-            threading.Thread(target=self._hopper.run, daemon=True).start()
-            threading.Thread(target=lambda: sniff(
-                iface=self.iface_mon, prn=self._scapy_handler, store=0
-            ), daemon=True).start()
-            threading.Thread(target=self.scapy_etl_loop, daemon=True).start()
+            self._worker_thread = threading.Thread(
+                target=self.openwrt_polling_loop, daemon=True
+            )
+            self._worker_thread.start()
+        elif self.mode == "usb_sniffer":
+            self.sniffer.start()
+            self._worker_thread = threading.Thread(
+                target=self.usb_sniffer_etl_loop, daemon=True
+            )
+            self._worker_thread.start()
+
+    def stop(self):
+        self.stop_event.set()
+        if self.sniffer is not None:
+            self.sniffer.stop()
+            self._process_usb_snapshot()  # Xả nốt lô dữ liệu cuối cùng ra JSON/CSV
+        if self._worker_thread is not None and self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=2)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="📡 Dual-Mode & Dual-Band Cognitive Wi-Fi Telemetry Engine")
+    parser = argparse.ArgumentParser(description="📡 Multi-Mode Cognitive Wi-Fi Telemetry Engine")
     parser.add_argument(
-        "--mode", type=str, choices=["openwrt", "scapy"], default="openwrt",
-        help="Chế độ thu thập: 'openwrt' (Quét cả 2.4GHz & 5GHz trên mọi AP trong YAML) hoặc 'scapy' (Monitor Mode)"
+        "--mode", type=str, choices=["openwrt", "usb_sniffer"], default="openwrt",
+        help="Chế độ thu thập: 'openwrt' (SSH Dual-Band) hoặc 'usb_sniffer' (Monitor Mode)"
     )
-    parser.add_argument("--zone", type=str, default="KHKT_Testbed", help="Tên khu vực (VD: CangTin, PhongHoc_A101, KHKT_Testbed)")
-    parser.add_argument("--iface", type=str, default="wlan0mon", help="Interface Monitor cho mode scapy")
+    parser.add_argument("--zone", type=str, default="KHKT_Testbed", help="Tên khu vực khảo sát")
+    parser.add_argument("--iface", type=str, default="wlan0mon", help="Interface Monitor cho mode usb_sniffer")
     parser.add_argument("--interval", type=int, default=3, help="Chu kỳ lấy mẫu (giây) cho mode openwrt")
-    parser.add_argument("--scan-time", type=int, default=CHANNEL_SCAN_SECONDS, help="Thời gian quét kênh mode scapy")
+    parser.add_argument("--etl-interval", type=int, default=30, help="Chu kỳ xuất ETL (giây) cho mode usb_sniffer")
+    parser.add_argument("--scan-time", type=int, default=usb_sniffer.CHANNEL_SCAN_SECONDS, help="Thời gian quét kênh mode usb_sniffer")
 
     args = parser.parse_args()
-    CHANNEL_SCAN_SECONDS = args.scan_time
 
     node = MultiAPTelemetryETL(
         mode=args.mode,
         iface_mon=args.iface,
         zone=args.zone,
-        poll_interval=args.interval
+        poll_interval=args.interval,
+        scan_time=args.scan_time,
+        etl_interval=args.etl_interval,
     )
     node.start()
 
@@ -750,4 +707,5 @@ if __name__ == "__main__":
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
+        node.stop()
         print(f"\n[🛑] Đã dừng Telemetry Engine (mode={args.mode}, zone={args.zone}).")
