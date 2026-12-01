@@ -167,15 +167,15 @@ $$
 
 2. **Mở rộng Cơ sở Xuyên tâm Gaussian RBF** (8 tâm đều $`\mu_k \in \mathrm{linspace}(-1, 1, 8)`$ theo Sutton & Barto Ch. 9.5) tạo vector 72 chiều cho nhánh hiện tại (`cur_skip` + 3-layer `SiLU` MLP):
 
-$$
+```math
 \phi_{i,k}\big(\tilde{\mathcal{S}}_{t,i}\big) = \exp\Big(-10.0\,\big(\tilde{\mathcal{S}}_{t,i} - \mu_k\big)^2\Big) \in \mathbb{R}^{8 \times 8}, \qquad z_t = \Big[\,\tilde{\mathcal{S}}_t \;\Big\|\; \mathrm{vec}\big(\Phi(\tilde{\mathcal{S}}_t)\big)\,\Big] \in \mathbb{R}^{72}
-$$
+```
 
 3. **Nhánh Động học Đa khung 32D (`temporal_net`) khai thác trọn vẹn cả 4 khung $`(\tilde{\mathcal{S}}_{t-3}, \tilde{\mathcal{S}}_{t-2}, \tilde{\mathcal{S}}_{t-1}, \tilde{\mathcal{S}}_t)`$:** tính đồng thời vận tốc tức thời ($`v_t = \tilde{\mathcal{S}}_t - \tilde{\mathcal{S}}_{t-1}`$), gia tốc biến thiên ($`a_t = \tilde{\mathcal{S}}_t - 2\tilde{\mathcal{S}}_{t-1} + \tilde{\mathcal{S}}_{t-2}`$), độ trôi toàn cửa sổ ($`d_t = \tilde{\mathcal{S}}_t - \tilde{\mathcal{S}}_{t-3}`$) và trung bình nền 4 bước ($`\bar{\mathcal{S}}_t`$):
 
-$$
+```math
 h_t = W_{\mathrm{skip}}\,z_t + \mathrm{MLP}_{\mathrm{cur}}(z_t) + 0.25 \cdot \mathrm{MLP}_{\mathrm{temp}}\big(\big[v_t \,\|\, a_t \,\|\, d_t \,\|\, \bar{\mathcal{S}}_t\big]\big) \in \mathbb{R}^{64}
-$$
+```
 
 Vector đặc trưng $`h_t \in \mathbb{R}^{64}`$ sau đó đi vào hai mạng Actor-Critic tách rời `pi = [256, 256]` và `vf = [256, 256]` (hàm kích hoạt `SiLU`).
 
@@ -238,16 +238,16 @@ $$
 
 Phiên bản v3 **loại bỏ hoàn toàn** các số hạng *target-action shaping* (như thưởng ép theo `opt_tx`, `opt_bw`, `opt_obss`, `safe_mcs` của bản cũ). Hàm mục tiêu `_compute_kpi_reward` đánh giá **100% dựa trên kết quả vận hành thực tế (KPI)**:
 
-$$
+```math
 \begin{aligned}
 R_t =\;& 2.60\,G_{\mathrm{fulfill}} + 0.65\,\frac{\mathrm{Goodput}}{100} + 0.52\ln\left(1 + \frac{\mathrm{ServiceCapacity}}{\max(\mathrm{OfferedLoad}, 25)}\right) \\
 & - P_{\mathrm{coll}} - P_{\mathrm{lat}} - P_{\mathrm{loss}} - P_{\mathrm{tx}} + B_{\mathrm{SLA}} + P_{\mathrm{bond}} - P_{\mathrm{slew}}
 \end{aligned}
-$$
+```
 
 Trong đó các thành phần KPI được định nghĩa đồng bộ theo đúng mã nguồn:
 
-$$
+```math
 \begin{aligned}
 G_{\mathrm{fulfill}} &= \frac{\mathrm{Goodput}}{\max(\mathrm{OfferedLoad},\, 1.0)}, &
 P_{\mathrm{coll}} &= 3.40\,p_c^2 + 2.10\,\mathrm{PER}_{\mathrm{phy}} \\
@@ -256,7 +256,7 @@ P_{\mathrm{loss}} &= 3.20\,\mathrm{LossRatio} + 0.60\,\mathbb{I}(\mathrm{LossPct
 P_{\mathrm{tx}} &= 0.032\,(P_{\mathrm{tx, dBm}} - 14.0), &
 B_{\mathrm{SLA}} &= \begin{cases} +0.60, & \mathrm{Latency}_{\mathrm{P99}} \le 15.0\,\mathrm{ms} \land \mathrm{LossPct} < 1.0\% \\ -0.40, & \text{ngược lại} \end{cases}
 \end{aligned}
-$$
+```
 
 - **Phạt ghép kênh sai & giật công suất:** $`P_{\mathrm{bond}} = -0.80`$ khi ép `HE40/HE80` lên `CH165`; $`P_{\mathrm{slew}} = 0.08\max(0, \lvert a_{\mathrm{tx}} - a_{\mathrm{tx,prev}}\rvert - 2)`$ khi thay đổi công suất phát quá $`2\,\mathrm{dB}`$ mỗi bước.
 - **Nhất quán Downtime (`evaluate_network_physics_with_downtime`):** Nhóm `HOT_DIMS` (`tx_power`, `mcs_ceiling`) có chi phí ngắt bằng `0`. Khi chuyển mạch thuộc nhóm `RELOAD_DIMS`, hệ thống trừ phần trăm suy hao Goodput, cộng trễ quá độ vào KPI rồi **gọi lại chính `_compute_kpi_reward` trên KPI hậu suy hao**.
