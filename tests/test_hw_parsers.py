@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 from src.modules import wifi_actuators as actuators
 from src.modules.radio_utils import (
     bss_color_for_ip,
+    parse_airtime_flags,
     parse_aql_txq_limit,
     parse_hostapd_conf,
     parse_iw_dev_interfaces,
@@ -152,7 +153,12 @@ def test_aql_iw_hostapd_and_bssid_selection():
     bssid_2g = next(i["addr"] for i in ifaces if i["name"] == "phy0-ap0")
     assert bssid_5g == "D4:53:2A:B2:92:DF"
     assert bssid_2g == "D4:53:2A:B2:92:DE"  # Khong bi phy0-ap1 D6:... ghi de
-    print("[PASS 2] AQL table, iw info, hostapd.conf và ưu tiên BSSID `-ap0` hoạt động chính xác.")
+
+    assert parse_airtime_flags("AIRTIME_TX\t(1)\nAIRTIME_RX\t(2)") == 3
+    assert parse_airtime_flags("") == 0
+    assert parse_airtime_flags("3") == 3
+    assert parse_airtime_flags("0") == 0
+    print("[PASS 2] AQL table, iw info, hostapd.conf, airtime_flags và ưu tiên BSSID `-ap0` hoạt động chính xác.")
 
 
 def test_phy_channels_synthetic_fixture():
@@ -200,6 +206,32 @@ def test_actuator_cmd_ssh_exit_and_readback():
     assert "tc qdisc" not in cmd
     assert "/airtime_fairness" not in cmd
     assert "1600 1600" not in cmd
+    assert "he_mu_beamformer=" in cmd
+    assert "su_beamformer=" in cmd
+    assert "mu_beamformer=" in cmd
+
+    # Kiem tra readback thuc te OpenWrt 25.12.5 (he_spr_sr_control=5 & AIRTIME_TX/RX bitmask)
+    real_25_12_out = (
+        "RELOAD_DONE=1 RELOAD_SEC=1\n"
+        "RC_TXP_PHY=0\nRC_TXP_DEV=0\nRC_ATF=0\nRC_AQL_EN=0\nRC_AQL_LIMIT=0\nRC_AQL_THRESH=0\n"
+        "===IWINFO===\n"
+        + REAL_IW_INFO_5G.replace("channel 36 (5180 MHz)", "channel 44 (5220 MHz)").replace("txpower 20.00 dBm", "txpower 17.00 dBm")
+        + "===HAPD===\nbeacon_int=300\nchannel=44\nhe_bss_color=2\n"
+        "he_su_beamformer=0\nhe_mu_beamformer=0\nhe_spr_sr_control=5\nhe_spr_non_srg_obss_pd_max_offset=10\n"
+        "===AQL===\n" + REAL_AQL_TABLE +
+        "===ATF===\nAIRTIME_TX\t(1)\nAIRTIME_RX\t(2)\n===TXP===\n17\n17\n"
+    )
+    rep_real = actuators.analyze_apply_readback(real_25_12_out, {
+        "channel": 44, "width_mhz": 40, "beacon_int": 300,
+        "bf_val": 0, "he_bss_color": 2, "obss_pd_offset": 10,
+        "aql_low": 1600, "aql_high": 3200, "enable_atf": True, "tx_power_dbm": 17.0,
+    })
+    assert rep_real["required_ok"] is True
+    assert rep_real["advisory_checks"]["obss_pd"] is True
+    assert rep_real["advisory_checks"]["airtime_flags"] is True
+    assert rep_real["advisory_checks"]["he_su_beamformer"] is True
+    assert rep_real["advisory_checks"]["he_mu_beamformer"] is True
+    assert rep_real["warnings"] == [], f"warnings={rep_real['warnings']}"
 
     # Kiem tra mock Paramiko tra ve exit_status=1 -> _exec_ssh_command tra ve False
     mock_ssh = MagicMock()

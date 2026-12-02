@@ -6,6 +6,7 @@ import paramiko
 
 from src.modules.radio_utils import (
     bss_color_for_ip,
+    parse_airtime_flags,
     parse_aql_txq_limit,
     parse_hostapd_conf,
     parse_iw_info,
@@ -115,12 +116,19 @@ def analyze_apply_readback(raw_out: str, expected: Dict[str, Any]) -> Dict[str, 
         "beacon_int": hapd_conf.get("beacon_int") == str(expected["beacon_int"]),
     }
 
-    expected_atf = "3" if expected["enable_atf"] else "0"
+    expected_atf_int = 3 if expected["enable_atf"] else 0
+    parsed_atf = parse_airtime_flags(atf_raw)
+
     exp_obss = expected.get("obss_pd_offset")
     if exp_obss is None:
         obss_ok = True
     else:
-        obss_ok = (hapd_conf.get("he_spr_sr_control") == "4") and (
+        try:
+            sr_ctrl_val: Optional[int] = int(hapd_conf["he_spr_sr_control"])
+        except (KeyError, TypeError, ValueError):
+            sr_ctrl_val = None
+        # OpenWrt 25.12 hostapd.uc tự OR bit 0 (PSR Disallowed) với bit 2 (Non-SRG OBSS-PD) -> 5
+        obss_ok = (sr_ctrl_val is not None) and ((sr_ctrl_val & 4) != 0) and (
             int(exp_obss) == 0
             or hapd_conf.get("he_spr_non_srg_obss_pd_max_offset") == str(int(exp_obss))
         )
@@ -128,8 +136,12 @@ def analyze_apply_readback(raw_out: str, expected: Dict[str, Any]) -> Dict[str, 
     iw_tx = iw_info.get("txpower_dbm")
     tx_ok = (iw_tx is not None) and (abs(iw_tx - float(expected["tx_power_dbm"])) <= 0.5)
 
+    bf_str = str(expected["bf_val"])
+    mu_bf_ok = (hapd_conf.get("he_mu_beamformer") == bf_str) if "he_mu_beamformer" in hapd_conf else True
+
     advisory_checks = {
-        "he_su_beamformer": hapd_conf.get("he_su_beamformer") == str(expected["bf_val"]),
+        "he_su_beamformer": hapd_conf.get("he_su_beamformer") == bf_str,
+        "he_mu_beamformer": mu_bf_ok,
         "he_bss_color": hapd_conf.get("he_bss_color") == str(expected["he_bss_color"]),
         "obss_pd": obss_ok,
         "aql_be": (
@@ -137,7 +149,7 @@ def analyze_apply_readback(raw_out: str, expected: Dict[str, Any]) -> Dict[str, 
             and rc_flags.get("RC_AQL_LIMIT", 1) == 0
             and rc_flags.get("RC_AQL_THRESH", 1) == 0
         ),
-        "airtime_flags": (atf_raw == expected_atf) and (rc_flags.get("RC_ATF", 1) == 0),
+        "airtime_flags": (parsed_atf == expected_atf_int) and (rc_flags.get("RC_ATF", 1) == 0),
         "txpower": tx_ok,
     }
 
@@ -153,11 +165,13 @@ def analyze_apply_readback(raw_out: str, expected: Dict[str, Any]) -> Dict[str, 
     if not advisory_checks["aql_be"]:
         warnings.append(f"AQL_BE_MISMATCH(got={aql_table.get('BE')})")
     if not advisory_checks["airtime_flags"]:
-        warnings.append(f"ATF_MISMATCH(got={atf_raw!r})")
+        warnings.append(f"ATF_MISMATCH(parsed={parsed_atf},raw={atf_raw!r})")
     if not advisory_checks["he_bss_color"]:
         warnings.append(f"BSS_COLOR_MISMATCH(got={hapd_conf.get('he_bss_color')})")
     if not advisory_checks["he_su_beamformer"]:
         warnings.append(f"BF_MISMATCH(got={hapd_conf.get('he_su_beamformer')})")
+    if not advisory_checks["he_mu_beamformer"]:
+        warnings.append(f"MU_BF_MISMATCH(got={hapd_conf.get('he_mu_beamformer')})")
 
     return {
         "required_ok": required_ok,
@@ -233,6 +247,7 @@ def apply_ai_profile_atomic(
             f"CUR_BW=$(uci -q get wireless.{radio_band}.htmode); "
             f"CUR_BCN=$(uci -q get wireless.{radio_band}.beacon_int); "
             f"CUR_BF=$(uci -q get wireless.{radio_band}.he_su_beamformer); "
+            f"CUR_MUBF=$(uci -q get wireless.{radio_band}.he_mu_beamformer); "
             f"CUR_COL=$(uci -q get wireless.{radio_band}.he_bss_color); "
             f"{obss_get}"
             f"uci set wireless.{radio_band}.channel='{channel}'; "
@@ -241,6 +256,9 @@ def apply_ai_profile_atomic(
             f"uci set wireless.{radio_band}.beacon_int='{beacon_int}'; "
             f"uci set wireless.{radio_band}.he_bss_color='{color_val}'; "
             f"uci set wireless.{radio_band}.he_su_beamformer='{bf_val}'; "
+            f"uci set wireless.{radio_band}.he_mu_beamformer='{bf_val}'; "
+            f"uci set wireless.{radio_band}.su_beamformer='{bf_val}'; "
+            f"uci set wireless.{radio_band}.mu_beamformer='{bf_val}'; "
             f"{obss_set}"
             f"uci -q delete wireless.{radio_band}.airtime_fairness || true; "
             f"uci -q delete wireless.default_{radio_band}.airtime_fairness || true; "
@@ -248,7 +266,7 @@ def apply_ai_profile_atomic(
             f"RELOAD_DONE=0; RELOAD_SEC=0; "
             f"if [ \"$CUR_CH\" != \"{channel}\" ] || [ \"$CUR_BW\" != \"{actual_bw}\" ] "
             f"|| [ \"$CUR_BCN\" != \"{beacon_int}\" ] || [ \"$CUR_BF\" != \"{bf_val}\" ] "
-            f"|| [ \"$CUR_COL\" != \"{color_val}\" ]{obss_cmp}; then "
+            f"|| [ \"$CUR_MUBF\" != \"{bf_val}\" ] || [ \"$CUR_COL\" != \"{color_val}\" ]{obss_cmp}; then "
             f"  RELOAD_DONE=1; "
             f"  wifi reload; "
             f"  i=0; "
@@ -273,7 +291,7 @@ def apply_ai_profile_atomic(
             f"echo {aql_thresh} > {dbg_dir}/aql_threshold; echo RC_AQL_THRESH=$?; "
             f"iw phy {phy_idx} set txq limit 2048 2>/dev/null || true; "
             f"echo '===IWINFO==='; iw dev {interface} info; "
-            f"echo '===HAPD==='; grep -E '^(channel|beacon_int|he_bss_color|he_su_beamformer|he_spr_sr_control|he_spr_non_srg_obss_pd_max_offset|he_oper_chwidth|vht_oper_chwidth)=' {hapd_conf_path} 2>/dev/null || true; "
+            f"echo '===HAPD==='; grep -E '^(channel|beacon_int|he_bss_color|he_su_beamformer|he_mu_beamformer|vht_capab|he_spr_sr_control|he_spr_non_srg_obss_pd_max_offset|he_oper_chwidth|vht_oper_chwidth)=' {hapd_conf_path} 2>/dev/null || true; "
             f"echo '===AQL==='; cat {dbg_dir}/aql_txq_limit 2>/dev/null || true; "
             f"echo '===ATF==='; cat {dbg_dir}/airtime_flags 2>/dev/null || true; "
             f"echo '===TXP==='; cat {dbg_dir}/netdev:{interface}/user_power_level {dbg_dir}/netdev:{interface}/txpower 2>/dev/null || true"
@@ -460,5 +478,11 @@ def adaptive_bandwidth_fallback(ap_ip, username, password, radio_band="radio1", 
 
 def ai_action_toggle_beamforming(ap_ip, username, password, radio_band="radio1", enable=True):
     val = "1" if enable else "0"
-    cmd = f"uci set wireless.{radio_band}.he_su_beamformer='{val}' && uci commit wireless && wifi reload"
+    cmd = (
+        f"uci set wireless.{radio_band}.he_su_beamformer='{val}' && "
+        f"uci set wireless.{radio_band}.he_mu_beamformer='{val}' && "
+        f"uci set wireless.{radio_band}.su_beamformer='{val}' && "
+        f"uci set wireless.{radio_band}.mu_beamformer='{val}' && "
+        f"uci commit wireless && wifi reload"
+    )
     return _exec_ssh_command(ap_ip, username, password, cmd)
