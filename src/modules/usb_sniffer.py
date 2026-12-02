@@ -97,7 +97,7 @@ class USBSniffer:
         self.current_channel = 1
         self.hopper = SmartChannelHopper(iface_mon=self.iface, all_channels=channels, 
                                         scan_duration=_scan_duration, 
-                                        dwell_time=_dwell_time, stop_event=self.stop_event)
+                                        dwell_time=_dwell_time)
         self.ssid_map = {} # Dictionary lưu ánh xạ BSSID --> {"ssid", "channel"} thu được từ các gói Beacon
         self.stop_event = threading.Event() # Cờ báo hiệu tất cả luồng nền dừng lại an toàn 
 
