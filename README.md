@@ -81,25 +81,70 @@ Khi mật độ thiết bị tăng đột biến, hàng đợi FIFO của hệ t
 
 ---
 
-## 2. BÀI TOÁN 1: QUY HOẠCH CẤU TRÚC KHÔNG GIAN VẬT LÝ & KHỞI TẠO HẠ TẦNG TỰ ĐỘNG (ZERO-TOUCH PROVISIONING)
+## 2. BÀI TOÁN 1: QUY HOẠCH CẤU TRÚC KHÔNG GIAN & TỰ ĐỘNG KHỞI TẠO HẠ TẦNG (ZERO-TOUCH PROVISIONING)
 
-### 2.1. Mô phỏng Trường Sóng FDTD / Ray-Tracing & Fast Performance Profiling
+### 2.1. Mô phỏng Trường Sóng Vật lý FDTD & Cơ chế Fast Performance Profiling ([`notebooks/01_topology_raytracing.ipynb`](notebooks/01_topology_raytracing.ipynb))
 
-Trong [notebooks/01_topology_raytracing.ipynb](notebooks/01_topology_raytracing.ipynb) và [notebooks/meep_wifi_sim.ipynb](notebooks/meep_wifi_sim.ipynb):
+Hệ thống số hóa mặt bằng thực tế ($40\,\text{m} \times 20\,\text{m}$) từ bản quét LiDAR Polycam qua tiền xử lý OpenCV, sau đó ánh xạ trực tiếp sang ma trận hằng số điện môi $\varepsilon_r$ và độ dẫn điện $\sigma$ theo khuyến nghị quốc tế **ITU-R P.2040-3** (Bê tông: $\varepsilon_r = 5.31, \sigma = 0.03\,\text{S/m}$; Cửa gỗ/vách kính: $\varepsilon_r = 1.99, \sigma = 0.005\,\text{S/m}$; Không khí: $\varepsilon_r = 1.0$) trên bộ giải phương trình Maxwell miền thời gian **FDTD (MEEP)** ở độ phân giải $6\,\text{pixels/m}$ (lưới $240 \times 120 = 28,800\,\text{pixels}$, lớp biên hấp thụ $\text{PML} = 1.0\,\text{m}$, lan truyền $120$ đơn vị thời gian $\approx 1,440$ bước).
 
-1. **Xử lý mặt bằng & ánh xạ vật liệu (`OpenCV` $`\to`$ `MEEP`):** Đọc ảnh mặt bằng/quét LiDAR, phân loại tường bê tông, vách kính, cửa gỗ để gán hằng số điện môi ($`\varepsilon_r`$) và độ dẫn điện ($`\sigma`$) vào lưới mô phỏng trường điện từ FDTD kết hợp truy vết tia 3D (Ray-Tracing).
-2. **Fast Performance Profiling (Field Memoization):** Tiền tính toán và lưu đệm bản đồ cường độ điện trường $`\lvert E_z \rvert^2`$ theo từng vị trí AP ứng viên, giúp vòng tối ưu tổ hợp AP đánh giá tức thì vùng phủ sóng (Coverage Ratio) và điểm nghẽn đồng kênh trên đồ thị xung đột vô tuyến $`G = (V, E)`$, loại bỏ việc lắp dư thừa AP nhằm tiết kiệm chi phí phần cứng (`CapEx`).
-3. **Phân vùng Chức năng (`zone_type`) trong [configs/network_config.yaml](configs/network_config.yaml):**
-   - **`classroom` (Phòng học):** Bật mạng Học sinh 5 GHz (`default_radio1`) và 2.4 GHz (`default_radio0`), bật mạng mở định danh `School_Onboarding` (`onboarding_2g`), mặc định **tắt VAP Giáo viên (`teacher_5g`, `disabled='1'`)** để không lãng phí Beacon Airtime khi chưa có giáo viên.
-   - **`privileged_office` (Văn phòng Giáo viên):** Luôn bật `School_Teacher` (`Always-On`), tắt mạng Học sinh, và tự động kẹp công suất phát 5 GHz xuống `12 dBm` để hạn chế rò sóng (RF bleeding) sang hành lang và lớp học kế bên.
+Để khắc phục điểm nghẽn tính toán khi duyệt tổ hợp hàng trăm cấu hình AP, dự án xây dựng bộ đo lường hiệu năng **Fast Performance Profiling (`FastFDTDProfiler`)** kết hợp kỹ thuật **Lưu trữ Trường Suy hao Chuẩn hóa (`GLOBAL_FIELD_CACHE` / Field Memoization)**:
+- **Phân tách pha tính toán:** Tách bạch hoàn toàn pha giải phương trình vi phân FDTD ($\approx 14.5\,\text{s/tọa độ}$, độ phức tạp $O(N \cdot T_{\text{FDTD}})$) khỏi pha đánh giá đại số trên đồ thị & chất điểm người dùng ($< 1\,\text{ms/cấu hình}$).
+- **Tái sử dụng trường sóng $O(1)$:** Dựa trên tính tuyến tính của phương trình Maxwell trong môi trường vật liệu tĩnh, bản đồ suy hao đường truyền chuẩn hóa $\text{PL}_{\text{norm}}(x,y)$ (lấy mốc năng lượng tại phân vị $99.5\%$ và suy hao tham chiếu $-22.0\,\text{dB}$) chỉ cần giải **một lần duy nhất** cho mỗi tọa độ ứng viên $(x,y)$ và lưu vào `GLOBAL_FIELD_CACHE`. Mọi thay đổi về công suất phát, kênh tần số, băng thông hoặc phân tầng phần cứng tại cùng tọa độ đều truy xuất từ cache trong $O(1)$, đạt hệ số tăng tốc (`Speedup`) lên hàng chục đến hàng trăm lần.
+- **Báo cáo định lượng tự động:** `FastFDTDProfiler.report()` thống kê chi tiết `fdtd_calls`, `cache_hits`, `graph_build_time_s`, `graph_eval_calls`, số lần `incremental_updates` và tách riêng thời gian `Render Heatmap 2D` (chỉ chạy một lần ở bước trực quan hóa).
 
-### 2.2. Tự động Quét Topo Đa luồng, Captive Portal Cô lập & Chuyển vùng IEEE 802.11r
+---
 
-- **Quét Topo (`scripts/auto_discover_aps.py`):** Phóng `50` luồng song song dò cổng SSH trên dải mạng LAN, phân tích output `iw dev` ưu tiên giao diện chính (`phy1-ap0`, `phy0-ap0`) để không bị nhầm BSSID của VAP phụ (`School_Onboarding`), đồng thời tự động gán `he_bss_color` độc lập theo IP quản trị từng AP.
-- **Mạng Onboarding Cô lập (`scripts/setup_network.py`):** Thiết lập cầu nối riêng `br-onboard` (`onboard_net`, IP `192.168.199.1/24`, DHCP tầm ngắn `5m`), chạy tiến trình `dnsmasq` riêng ở cổng `5353` (`--address=/#/192.168.199.1`), dùng Firewall zone `onboard` + DNAT chuyển hướng cổng `53 -> 5353` và `80 -> EDGE_SERVER_IP:80` **cô lập hoàn toàn** khỏi lưu lượng mạng Học sinh trên `br-lan`.
-- **Cổng Captive Portal & Handover (`src/onboarding/app.py`):** Hỗ trợ probe tự động của **Android** (`/generate_204`), **iOS/macOS** (`/hotspot-detect.html`), **Windows** (`/connecttest.txt`, `/ncsi.txt`) và **Firefox** (`/canonical.html`); xác thực tài khoản qua [configs/teacher_db.json](configs/teacher_db.json), tra cứu MAC thật từ bảng DHCP/ARP + `iw station dump`, lưu vào `data/processed/mac_vip_list.json`, bật VAP `School_Teacher` và ngắt kết nối khỏi mạng mở qua `ubus call hostapd.<dev> del_client` (fallback `iw dev station del`).
-- **Chuyển vùng nhanh IEEE 802.11r:** Đồng bộ `mobility_domain='abcd'` và `ft_psk_generate_local='1'` trên toàn bộ AP giúp duy trì kết nối liên phòng học mượt mà.
+### 2.2. Kiến trúc Khai báo AP 3 Lớp (Pháp lý – Phần cứng – Vận hành RL) & Công thức RSSI theo EIRP
 
+Thay cho cách khai báo AP dạng tuple phẳng rời rạc dễ sinh cấu hình bất hợp lệ (như gán kênh tâm 80 MHz `CH42`/`CH155` cho băng thông `20 MHz` hoặc vượt trần bức xạ), mã nguồn chuẩn hóa cấu trúc AP thành **3 lớp tách biệt**, vừa tuân thủ quy định tần số vừa đồng bộ 1-1 với không gian hành động 7 chiều của Bài toán 2:
+
+1. **Lớp 1 — Ràng buộc Pháp lý Vô tuyến (`SubBandRule` & `VN_REGULATORY_RULES`):**
+   - Mô hình hóa quy hoạch phổ tần miễn cấp phép tại Việt Nam / ETSI (tham chiếu **QCVN 54:2020/BTTTT**, **QCVN 65:2021/BTTTT**, **Thông tư 08/2021/TT-BTTTT**, tài liệu thiết kế RF Cisco & Aruba) cho các băng con `2.4G_ISM`, `5G_UNII1` (`36, 40, 44, 48`), `5G_UNII2A` (`52..64`, bắt buộc DFS/TPC) và `5G_UNII3` (`149, 153, 157, 161`).
+   - Tự động kiểm duyệt kênh sơ cấp hợp lệ theo băng thông (`find_subband_for_channel`, `get_valid_non_dfs_channels`), ưu tiên kênh **5 GHz Non-DFS** để tránh rớt mạng do radar và cưỡng chế giới hạn trần công suất bức xạ đẳng hướng tương đương ($\text{EIRP}_{\max} = 23.0\,\text{dBm}$ cho băng 5 GHz trong nhà).
+2. **Lớp 2 — Hồ sơ Phân tầng Phần cứng (`HardwareTierProfile` & `HARDWARE_TIERS_DB`):**
+   - Định nghĩa đặc tính vật lý cố định của 3 phân tầng thiết bị: **`Tier-1`** (Enterprise Legacy Wi-Fi 5 `802.11ac` 4×4, `MCS <= 9`, độ lợi ăng-ten $5.0\,\text{dBi}$, không hỗ trợ BSS Coloring/OFDMA/TWT, $\text{CapEx} = 3.0$, $12\text{–}22\,\text{W}$), **`Tier-2`** (COTS Wi-Fi 6 `802.11ax` 2×2 như Xiaomi AX3000T, `MCS <= 11`, $4.0\,\text{dBi}$, hỗ trợ đầy đủ BSS Coloring/OFDMA/Beamforming/TWT, $\text{CapEx} = 1.0$, $5.5\text{–}12\,\text{W}$) và **`Tier-3`** (Wi-Fi 6 phổ thông khu hành lang, `MCS <= 9`, $3.0\,\text{dBi}$, không Beamforming, $\text{CapEx} = 0.5$, $3.5\text{–}8\,\text{W}$).
+   - Bổ sung giới hạn tải kết nối đồng thời (`max_clients`) và công suất điện tiêu thụ (`idle_power_w`, `max_power_w`) làm cơ sở định lượng trực tiếp chi phí vận hành năng lượng (`OpEx`).
+3. **Lớp 3 — Đặc tả Điểm truy cập Vận hành (`APSpec`):**
+   - Kết hợp thuộc tính không gian lắp đặt 3D `(x, y, z_m, mount_type, zone_type, tier_id)` với các tham số điều khiển thời gian thực của Bài toán 2 (`channel`, `bw_mhz`, `tx_dBm`, `mcs_cap`, `beacon_interval_ms`, `obss_pd_dBm`, `bss_color`, `beamforming_enabled`, `cable_loss_dB`).
+   - Cơ chế hậu kiểm `validate_and_enforce_regulatory()` tự động kẹp công suất phát dẫn điện $P_{\text{Tx}}$ không vượt quá giới hạn phần cứng và trần pháp lý $\text{EIRP}_{\max}$, đồng thời vô hiệu hóa tính năng không được phần cứng hỗ trợ.
+
+#### Mô hình Quỹ Đường truyền RSSI theo EIRP & Chồng lấn Phổ Kênh gộp
+Công suất bức xạ đẳng hướng tương đương ($\text{EIRP}$) và công suất phát hiệu dụng quy đổi ($P_{\text{eff}}$) so với trường FDTD chuẩn hóa được xác định theo:
+
+$$\text{EIRP}_k = P_{\text{Tx}, k} + G_{\text{ant}, k} - L_{\text{cable}, k} \le \text{EIRP}_{\max}(\text{SubBand})$$
+
+$$P_{\text{eff}, k} = \text{EIRP}_k - \Delta\text{PL}_{\text{band}}(f_{c,k}) - L_{\text{mount}, k} + G_{\text{TxBF}, k}$$
+
+$$\text{RSSI}_k(x, y) = P_{\text{eff}, k} + \text{PL}_{\text{norm}, k}(x, y)$$
+
+Trong đó:
+- $\Delta\text{PL}_{\text{band}}(f_c) = 20\log_{10}(f_c / 2.4)$ là phần suy hao đường truyền tăng thêm khi vận hành ở băng tần $5\,\text{GHz}$ ($\approx 6.4\,\text{dB}$ so với mốc $2.4\,\text{GHz}$).
+- $L_{\text{mount}} = 2.0\,\text{dB}$ đối với kiểu gắn tường (`wall`) và $0.0\,\text{dB}$ đối với gắn trần (`ceiling`).
+- $G_{\text{TxBF}} = +2.5\,\text{dB}$ khi kích hoạt Beamforming trên thiết bị có hỗ trợ.
+- **Tính chồng lấn phổ kênh gộp (`channel_overlap_ratio`):** Thay vì chỉ kiểm tra trùng kênh đơn giản ($c_i = c_j$), hệ thống tính tỷ lệ giao phổ $\rho_{ij} \in [0, 1]$ giữa hai dải tần $[f_{\text{low}}, f_{\text{high}}]$ cho mọi tổ hợp độ rộng `20/40/80 MHz`, kết hợp hệ số giảm nhiễu $\gamma_{\text{color}} \in \{0.30, 0.45, 0.85, 1.0\}$ tùy theo trạng thái BSS Coloring khác màu và Beamforming; thông lượng hữu dụng được chặn trần bởi bảng hiệu suất phổ MCS (`_MCS_MAX_SPECTRAL_EFF`), độ lợi MIMO hiệu dụng và hệ số quá tải `max_clients`.
+
+---
+
+### 2.3. Đồ thị Xung đột Vô tuyến `RFTopologyGraph` $G=(V,E)$ & Thuật toán Quy hoạch Tham lam 2 Pha
+
+Để loại bỏ việc duyệt lặp ma trận $P = 28,800\,\text{pixels}$ trong vòng lặp tối ưu, hệ thống biểu diễn hạ tầng mạng dưới dạng **Đồ thị Xung đột Vô tuyến vô hướng $G = (V, E)$** (`RFTopologyGraph`) lưu bằng **Danh sách kề (Adjacency List)** kết hợp **Đồ thị hai phía Người dùng – AP**:
+- **Đỉnh đồ thị (`APNode`):** Gói gọn đối tượng `APSpec`, chỉ số lưới `grid_idx`, tham chiếu `pl_field` và vector suy hao rút gọn kích thước $U$ (`user_pl_vec`) tại đúng $U = 40$ chất điểm người dùng.
+- **Cạnh xung đột ($E$):** Cạnh vô hướng $(v_i, v_j)$ mang trọng số khớp nối nhiễu RF $w_{ij}$ (mW) chỉ được tạo khi sóng giao thoa chéo giữa 2 AP hoặc tại vùng phủ chung của người dùng vượt ngưỡng $\text{OBSS\_PD}$. Nhờ tường bê tông cản sóng, $G$ là đồ thị thưa ($\bar{d} \ll |V|$), cho phép truy xuất toàn bộ AP láng giềng qua `get_neighbors(nid)` trong $O(\deg(v))$ và hỗ trợ **Cập nhật Gia tăng Cục bộ (`incremental_update_node`)** khi đổi kênh/công suất.
+
+Thuật toán `auto_optimize_ap_placement()` tìm nghiệm tối ưu qua **2 pha Tham lam liên hoàn (Graph-Greedy)**:
+1. **Pha 1 — Chọn vị trí & Phân tầng phần cứng (Lazy Greedy Max-Heap + Pruning):** Sử dụng hàng đợi ưu tiên **Max-Heap (CELF)** chọn tuần tự tối đa $K_{\max}$ điểm đặt từ danh sách vị trí ứng viên `DEFAULT_CANDIDATE_COORDS` và hồ sơ `CANDIDATE_TIER_PROFILES` (`Tier-2` / `Tier-3`) nhằm tối đa hóa độ lợi biên $\Delta U(v \mid S)$ của hàm mục tiêu hướng người dùng (`UQS`), kết hợp **Tỉa nhánh lân cận** (loại các ứng viên cách AP đã chọn $< d_{\min}$) và **Dừng sớm** khi $\Delta U \le 0$ hoặc $\text{UQS}$ đạt ngưỡng mục tiêu.
+2. **Pha 2 — Tô màu Đồ thị DSATUR nhận thức Băng thông & Tinh chỉnh Công suất trên Cạnh:**
+   - Hàm `_dsatur_greedy_channel_coloring()` sắp xếp đỉnh theo bộ ưu tiên `(bậc bão hòa dải tần, độ rộng băng thông bw_mhz, bậc đồ thị)` để gán kênh sơ cấp Non-DFS hợp lệ sao cho tổng trọng số nhiễu chồng lấn $\sum w_{ij}\rho_{ij}$ nhỏ nhất, đồng thời cấp phát mã **BSS Color** (`1..63`) không trùng lặp cho các AP Wi-Fi 6 liền kề.
+   - Hàm `_edge_based_power_tuning()` duyệt trên các cạnh còn chồng lấn phổ và gọi `incremental_update_node()` để hạ dần `tx_dBm` trong ngưỡng pháp lý nhằm tối ưu $U(X)$ và tiết kiệm điện năng `OpEx`.
+
+#### So sánh Độ phức tạp Thuật toán ($\text{Big-}O$ & $\text{Big-}\Omega$)
+*(Với $P = 28,800$ pixels, $N$ vị trí ứng viên, $K$ AP được chọn, $|E|$ cạnh nhiễu, $U$ chất điểm người dùng, $C$ kênh hợp lệ, $T$ phân tầng phần cứng; chi phí tiền xử lý FDTD $O(N \cdot T_{\text{FDTD}})$ chỉ chạy 1 lần duy nhất):*
+
+| Khâu xử lý trong Bài toán 1 | Cách tiếp cận cũ (Lưới Pixel / Vét cạn) | Cách tiếp cận mới (`RFTopologyGraph` + Greedy) | Bản chất cải thiện |
+| :--- | :--- | :--- | :--- |
+| **Truy xuất AP hàng xóm** | $O(K)$ / $\Omega(K)$ | $O(\deg(v))$ / $\Omega(1)$ | Khai thác tính thưa của đồ thị RF trong nhà |
+| **Đánh giá 1 cấu hình Topology** | $O(K^2 P)$ / $\Omega(KP)$ | $O(\|E\| + KU)$ / $\Omega(K + U)$ | Khử hoàn toàn hệ số $P = 28,800$ pixels khỏi vòng lặp |
+| **Tối ưu lắp đặt & Phân kênh** | $O\!\left(\binom{N}{K}(CT)^K K^2 P\right)$<br>$\Omega\!\left(\binom{N}{K}(CT)^K K P\right)$ | $O(KNUT + K^2 + KC)$<br>$\Omega(NUT + K + \|E\|)$ | Giảm từ **Hàm mũ (NP-Hard)** xuống **Đa thức bậc thấp** |
 ---
 
 ## 3. BÀI TOÁN 2: MÔ HÌNH HÓA CONTINUOUS-MARKOV POMDP, LÕI VẬT LÝ 4 TẦNG & KIẾN TRÚC PPO (v3)
