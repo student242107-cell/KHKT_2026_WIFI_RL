@@ -84,7 +84,7 @@ class MultiAPTelemetryETL:
         if self.mode == "usb_sniffer":
             self.sniffer = usb_sniffer.USBSniffer(
                 iface=self.iface_mon,
-                _scan_duration=self.scan_time,
+                scan_duration=self.scan_time,
             )
         elif self.mode != "openwrt":
             raise ValueError(f"Mode thu thập không hỗ trợ: {self.mode}")
@@ -715,7 +715,7 @@ class MultiAPTelemetryETL:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="📡 Multi-Mode Cognitive Wi-Fi Telemetry Engine")
     parser.add_argument(
-        "--mode", type=str, choices=["openwrt", "usb_sniffer"], default="usb_sniffer",
+        "--mode", type=str, choices=["openwrt", "usb_sniffer"], default="openwrt",
         help="Chế độ thu thập: 'openwrt' (SSH Dual-Band) hoặc 'usb_sniffer' (Monitor Mode)"
     )
     parser.add_argument("--zone", type=str, default="KHKT_Testbed", help="Tên khu vực khảo sát")
