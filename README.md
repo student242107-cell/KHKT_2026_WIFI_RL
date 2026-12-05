@@ -20,24 +20,32 @@
 
 ### 1.1. Bối cảnh và Bài toán Thực tiễn
 
-Trong môi trường mật độ thiết bị cao và biến động mạnh theo thời gian như trường học, giảng đường và hội trường, mạng Wi-Fi cấu hình tĩnh truyền thống (**Hệ thống $`N`$**) bộc lộ 4 điểm nghẽn cốt lõi:
+Trong trường học, giảng đường và hội trường, lưu lượng Wi-Fi thay đổi theo thời gian; đồng thời số thiết bị, trạng thái chuyển vùng, nhiễu phổ và nhu cầu truyền dữ liệu tăng hoặc giảm theo từng khoảng. Hạ tầng cấu hình tĩnh (**Hệ thống $N$**) thiếu cơ chế quan sát liên tục và phản ứng theo trạng thái hiện tại, do đó có thể xuất hiện đồng thời vùng phủ sóng kém, nhiễu kênh, nghẽn hàng đợi và lãng phí tài nguyên vô tuyến.
 
-1. **Nhiễu đồng kênh (CCI) và sập cụm gộp kênh phụ (Secondary-Channel Jamming):** Ghim cố định kênh `36 / HE80` khiến toàn bộ cụm kênh `80 MHz` sụt thông lượng khi chỉ một kênh con `20 MHz` bị can nhiễu.
-2. **Bão va chạm CSMA/CA & thăm dò tốc độ mù quáng (Minstrel Blind Probing):** Trong giờ giải lao hàng trăm thiết bị di chuyển gây phai mờ kênh; bộ thích ứng tốc độ tự do tiếp tục thử nghiệm mức `MCS 10–11` khiến tỷ lệ lỗi khung, truyền lại (`Retry Rate`) và xác suất va chạm ($`p_c`$) tăng vọt.
-3. **Phình bộ đệm (Bufferbloat) & Lão hóa kênh (CSI Aging):** Hàng đợi FIFO tích tụ lượng lớn gói tin đẩy độ trễ đuôi phân vị thứ 99 ($`\mathrm{Latency}_{\mathrm{P99}}`$) lên hàng trăm mili-giây; đồng thời khung thăm dò *NDP Sounding* của Beamforming bị lỗi pha khi thiết bị di chuyển nhanh, gây lãng phí Airtime.
-4. **Lãng phí Airtime do phát Beacon quảng bá dư thừa:** Các SSID chuyên biệt (như mạng Giáo viên `School_Teacher`) phát khung Beacon định kỳ liên tục 24/7 ngay cả khi phòng học không có giáo viên sử dụng.
+Dự án xác định năm điểm nghẽn chủ yếu ở hai giai đoạn quy hoạch và vận hành:
 
-Dự án **Cognitive Wi-Fi (KHKT 2026)** chuyển đổi hạ tầng tĩnh ($`N`$) sang **Hệ sinh thái Nhận thức Thích ứng Thời gian thực vận hành bằng Học Tăng Cường Sâu PPO ($`M`$)**, kết hợp quy hoạch vật lý trước triển khai với điều khiển vòng kín **Hardware-In-The-Loop (HIL)** trên Router thương mại OpenWrt.
+1. **Quy hoạch AP thiếu mô hình lan truyền:** Bố trí theo kinh nghiệm không mô tả đầy đủ suy hao do tường, kính, cửa và hình học mặt bằng. Kết quả có thể là vùng sóng yếu hoặc vùng phủ chồng lấn. Quá trình mở rộng bằng cách lắp thêm AP cũng làm tăng chi phí đầu tư (`CapEx`) và khả năng cạnh tranh trên cùng kênh vô tuyến.
+2. **Cấu hình kênh cứng nhắc:** Việc giữ cố định kênh chính hoặc băng thông rộng, chẳng hạn `36 / HE80`, có thể làm mất khả năng lựa chọn khi nhiễu xuất hiện trên một kênh phụ. Các cụm 40 MHz hoặc 80 MHz không còn được duy trì hiệu quả mặc dù kênh chính và một phần phổ vẫn có thể hoạt động.
+3. **Tải truy cập cao và thay đổi về tốc độ dữ liệu:** Khi mật độ thiết kế bị thay đổi đột ngột, các thiết bị có thể liên tục thăm dò cỡ `MCS` không phù hợp. Tỷ lệ khung truyền lại (`Retry Rate`) tăng, xác suất va chạm $p_c$ được dự báo cao hơn và hiệu suất hữu ích của môi trường CSMA/CA giảm.
+4. **Bufferbloat và lỗi thời của thông tin kênh:** Hàng đợi FIFO tích lũy gói tin làm tăng độ trễ đuôi, đặc biệt là phân vị thứ 99 ($\mathrm{Latency}_{\mathrm{P99}}$), trong khi thay đổi RSSI hoặc trạng thái thiết bị làm suy giảm độ tin cậy của Beamforming. Dữ liệu cũ có thể kéo theo chi phí đánh giá và phát sóng không cần thiết.
+5. **Tài nguyên Beacon và VAP không theo ngữ cảnh:** Khung Beacon của các SSID chuyên biệt, như `School_Teacher`, có thể tiếp tục phát 24/7 dù không có thiết bị thuộc mạng đó kết nối. Việc tắt hoặc khôi phục giao diện cũng cần ràng buộc an toàn để không làm gián đoạn phiên đang hoạt động.
+
+Dự án **Cognitive Wi-Fi (KHKT 2026)** đặt mục tiêu chuyển hạ tầng $N$ sang hệ thống thích ứng hai pha $M$:
+
+- **Pha quy hoạch:** Sử dụng mô hình mặt bằng, tham số vật liệu và mô phỏng lan truyền để đánh giá bố trí AP trước triển khai;
+- **Pha vận hành:** Thu thập trạng thái vô tuyến liên tục, suy luận bởi tác tử PPO trên máy chủ biên và gửi cấu hình đã được kiểm tra đến router qua vòng điều khiển Hardware-In-The-Loop (HIL).
+
+Trong kiến trúc này, router OpenWrt chỉ thực thi và đọc lại trạng thái kỹ thuật; mô hình PPO và bộ xếp chồng khung thời gian chạy trên máy chủ biên. Cách tách mặt điều khiển này tránh chi phí suy luận AI trên bộ nhớ của thiết bị COTS và tạo ra một giao diện điều chỉnh có thể kiểm chứng:
 
 ```text
-       HẠ TẦNG TRUYỀN THỐNG (N - Tĩnh)                     HỆ THỐNG COGNITIVE WI-FI (M - Thích ứng)
-+-------------------------------------------+      +----------------------------------------------------------+
-| - Quy hoạch cảm tính, lắp dư thừa AP      |      | - FDTD/Ray-Tracing Field Memoization & Phân vùng Zone    |
-| - Kênh 36 / HE80 / Tx 20dBm / MCS 11 tĩnh | ---> | - PPO Dual-Sensing 8D -> 7D-Action (45,360 cấu hình RRM) |
-| - Bufferbloat hàng đợi FIFO (P99 bùng nổ) |      | - MAC Guard: ATF (airtime_flags) + Dynamic AQL + iTXQ    |
-| - Phát Beacon Teacher 24/7 tốn Airtime    |      | - Adaptive VAP Pruning + 802.11i RSN Beacon Baiting      |
-| - Treo Router phải rút nguồn thủ công     |      | - Dual Fail-Safe Out-of-Band: Soft Rescue & Sonoff 220V |
-+-------------------------------------------+      +----------------------------------------------------------+
+          HẠ TẦNG TĨNH N                           HỆ THỐNG COGNITIVE WI-FI M
++---------------------------------------+    +--------------------------------------------------+
+| Quy hoạch theo kinh nghiệm             |    | Mô phỏng lan truyền FDTD/MEEP trước triển khai   |
+| Cấu hình kênh/băng thông/bật cố định   | => | Trạng thái 8D + PPO, không gian hành động 7D     |
+| Hàng đợi FIFO dễ tích tụ trễ đuôi      |    | Dynamic AQL, ATF và iTXQ/FQ-CoDel trên mac80211  |
+| Beacon/VAP phát đồng nhất suốt ngày    |    | Tối ưu Beacon, pruning VAP theo thiết bị kết nối |
+| Khôi phục chủ yếu bằng can thiệp thủ công | | Guardrail và cơ chế khôi phục mềm/ngoài băng     |
++---------------------------------------+    +--------------------------------------------------+
 ```
 
 ### 1.2. Triết lý Cốt lõi: "Thượng Tôn Chất Lượng Người Dùng" (User Quality Supremacy)
@@ -46,38 +54,42 @@ Mọi quyết định điều phối của tác tử AI và các mô-đun tiết
 
 - **Độ trễ đuôi phân vị thứ 99 ($`\mathrm{Latency}_{\mathrm{P99}}`$):** $`\le 15.0\,\mathrm{ms}`$.
 - **Tỷ lệ mất gói đường truyền ($`\mathrm{LossPct}`$):** $`< 1.0\%`$.
-- **Bảo vệ phiên kết nối hiện hữu:** Tuyệt đối không tắt giao diện mạng Giáo viên khi còn $`\ge 1`$ thiết bị giáo viên kết nối; khi bật/tắt VAP giáo viên ưu tiên lệnh `hostapd_cli` (khi router có cài `hostapd-utils`) hoặc fallback sang `uci` + `wifi reload` kèm kiểm chứng trạng thái thực từ `iw dev`.
+- **Không gây quá tải phần cứng Router (Zero Router AI-Overhead):** Duy trì mức tiêu thụ RAM cho mô hình AI trên Router bằng 0 MB; thay thế ma trận CSI nặng nề bằng Cảm biến Kép 8 chiều (MAC + PHY Preamble).
+- **Bảo vệ phiên kết nối hiện hữu:** Không thu hồi VAP `teacher_5g` khi vẫn còn thiết bị Giáo viên kết nối, kể cả trường hợp chỉ còn một thiết bị. Khi cần bật/tắt VAP, hệ thống ưu tiên `hostapd_cli` nếu đã cài `hostapd-utils`; nếu không khả dụng, dùng `uci` kết hợp `wifi reload`. Sau lệnh điều khiển, trạng thái thực của giao diện được xác nhận qua `iw dev` trước khi ghi nhận giao dịch thành công.
 
 ### 1.3. Mô hình Toán học Chứng minh Ưu thế Hệ thống (M ≫ N)
+Ưu thế của hệ thống đề xuất ($M$) so với hạ tầng tĩnh ($N$) được định lượng đồng bộ qua hai cấp độ — từ quy hoạch không gian đến vận hành động thời gian thực:
+#### A. Hàm Tiện ích Quy hoạch Hệ thống `U(X)` (Bài toán 1 & Tích hợp Vận hành)
+Với mỗi cấu hình hạ tầng $X$ (vị trí, phân tầng phần cứng AP, kênh và công suất phát), điểm tiện ích tổng thể $U(X)$ được xác định bởi:
+$$U(X) = (w_1 \times \mathrm{Spatial\_Throughput}) + (w_2 \times \mathrm{CoverageRatio}) - (w_3 \times \mathrm{CapEx}) + (w_4 \times \mathrm{UQS})$$
+Trong đó:
+- $\mathrm{Spatial\_Throughput}$: Thông lượng không gian tổng hợp trên toàn mặt bằng mô phỏng.
+- $\mathrm{CoverageRatio}$: Tỷ lệ diện tích phủ sóng đạt ngưỡng chất lượng.$\mathrm{CapEx}$
+- $\mathrm{CapEx}$: Chi phí đầu tư phần cứng quy đổi theo phân tầng AP (Tier-1, Tier-2, Tier-3).$\mathrm{UQS}$
+- $\mathrm{UQS}$ (User Quality Score): Điểm chất lượng người dùng, đo mức độ đáp ứng lưu lượng thực tế của từng chất điểm đang hoạt động (chi tiết tại Mục 2).
+- $w_1, w_2, w_3, w_4 > 0$ là các trọng số tùy chỉnh theo mức độ ưu tiên của nhà trường (trong kịch bản thực nghiệm chuẩn của dự án: $w_1 = 0.5,\ w_2 = 1.2,\ w_3 = 10.0,\ w_4 = 3.0$).
 
-#### A. Chỉ số Hiệu quả Tổng thể (`Index_VN`)
+#### B. Hiệu năng Vận hành Thời gian thực & Động lực Sụp đổ Phi lồi dưới Tải cực đại (Bài toán 2)
+Trong vận hành động, chất lượng hệ thống được tối ưu trực tiếp thông qua hàm phần thưởng KPI thuần túy $R_t$ dựa trên Goodput, $\mathrm{Latency}_{\mathrm{P99}}$, tỷ lệ mất gói và cam kết QoE SLA (chi tiết tại Mục 3.6).
 
-$$
-\mathrm{Index}_{VN} = \frac{\mathrm{Throughput} \times (1 - \mathrm{PER})}{\mathrm{Latency}_{\mathrm{P99}} \times (\mathrm{CapEx} \times \mathrm{OpEx}_{\mathrm{Setup}})}
-$$
 
-#### B. Hàm Tiện ích Tuyến tính Tổng hợp `U(X)` và Động lực Sụp đổ Phi lồi
-
-$$
-U(X) = \alpha \cdot \mathrm{Goodput} - \beta \cdot \mathrm{Latency}_{\mathrm{P99}} - \gamma \cdot \mathrm{CapEx} - \delta \cdot \mathrm{OpEx}, \qquad (\beta \gg \alpha > 0)
-$$
 
 ```text
-   Tiện ích U(X)
+Hiệu năng QoE / Điểm thưởng R_t
         ^
-        |          Hệ thống M (Cognitive AI + AQL/iTXQ + Dynamic Pruning)
-   +U_M |..........===============================> Giữ vững Latency_P99 <= 15 ms
+        |          Hệ thống M (Cognitive PPO + AQL/iTXQ + Dynamic Pruning)
+   +R_M |..........===============================> Giữ vững Latency_P99 <= 15 ms, Loss < 1%
         |         /
         |        /
-      0 +-------/------------------------------------> Mật độ thiết bị / Tải mạng
+      0 +-------/------------------------------------> Mật độ thiết bị / Nhiễu phổ
         |      /
-        |     /     Hệ thống N (Hạ tầng tĩnh truyền thống)
-   -U_N |..../......-----------------------------\  Độ trễ đuôi bùng nổ (Bufferbloat)
-        |   /                                     \ (Latency_P99 >> 15 ms)
-        v  /                                       v Sụp đổ tiện ích phi lồi
+        |     /     Hệ thống N (Hạ tầng tĩnh truyền thống: CH36 | HE80 | FIFO)
+   -R_N |..../......-----------------------------\  Độ trễ đuôi bùng nổ (Bufferbloat)
+        |   /                                     \ (Latency_P99 >> 15 ms, Loss >> 1%)
+        v  /                                       v Sụp đổ hiệu năng phi lồi
 ```
 
-Khi mật độ thiết bị tăng đột biến, hàng đợi FIFO của hệ thống tĩnh $`N`$ bị phình khiến $`\mathrm{Latency}_{\mathrm{P99}} \gg 15\,\mathrm{ms}`$, kéo $`U(N)`$ rơi sâu xuống miền âm; trong khi hệ thống $`M`$ phối hợp AQL/iTXQ và điều phối đa chiều PPO giữ vững $`\mathrm{Latency}_{\mathrm{P99}} \le 15\,\mathrm{ms}`$, đạt $`U(M) \gg U(N)`$.
+Khi mật độ thiết bị hoặc nhiễu phổ tăng đột biến, hàng đợi FIFO và cấu hình tĩnh của hệ thống $N$ rơi vào hiện tượng phình bộ đệm khiến $\mathrm{Latency}_{\mathrm{P99}} \gg 15\,\mathrm{ms}$ và tỷ lệ mất gói tăng vọt, kéo hiệu năng sụp đổ phi lồi; ngược lại, hệ thống $M$ phối hợp cơ chế chống nghẽn tầng MAC (AQL/iTXQ/ATF) cùng điều phối 7 chiều PPO giữ vững ngưỡng cam kết QoE SLA, chứng minh $U(M) \gg U(N)$ ở cả pha quy hoạch lẫn vận hành thực tế.
 
 ---
 
@@ -366,55 +378,76 @@ Mã nguồn hiện tại đại diện cho phiên bản kiến trúc **v3 (Jury-
 
 ```text
 KHKT_2026_WIFI_RL/
+├── 8821au-20210708/                         # Mã nguồn driver kernel RTL8821AU cho USB Wi-Fi Adapter trên WSL2
 ├── configs/
 │   ├── network_config.yaml                  # Bản đồ Topo mạng, IP, BSSID 2.4G/5G, Role, Zone Type & BSS Color
-│   ├── rl_params.yaml                       # Cấu hình tham số RL
-│   └── teacher_db.json                      # Tài khoản Giáo viên cho Captive Portal Onboarding
+│   ├── rl_params.yaml                       # Cấu hình siêu tham số huấn luyện RL (PPO)
+│   └── teacher_db.json                      # Cơ sở dữ liệu tài khoản Captive Portal Onboarding
 ├── data/
-│   ├── raw/                                 # Dữ liệu thô từ packet sniffer
-│   └── processed/                           # per_ap_state.json, telemetry_history.csv, qoe_metrics.csv,
-│                                            # ai_actions_log.csv, hw_compat_report.{json,csv}, mac_vip_list.json
+│   ├── raw/                                 
+│   └── processed/                           
+│                                            
 ├── notebooks/
-│   ├── 01_topology_raytracing.ipynb         # Bài toán 1: Quy hoạch AP bằng FDTD Field Memoization & Ray-Tracing
-│   ├── meep_wifi_sim.ipynb                  # Bài toán 1: Mô phỏng trường điện từ MEEP
-│   ├── data_visualization.ipynb             # Xuất bản đồ nhiệt va chạm & kiểm toán hành động AI
-│   └── training_digital_twin.ipynb          # Bài toán 2: Huấn luyện PPO 5 Seeds × 360k bước & xuất báo cáo
-├── saved_models/                            # Chứa best_model.zip & best_model_real_world.zip (người dùng tự train)
+│   ├── data_train_digital_twin/             # Tập dữ liệu chuỗi thời gian (Kaggle/RF trace) phục vụ huấn luyện NDT
+│   ├── KHKT_training_digital_twin_8DState_7DAct/ # Kết quả 5 Seeds (seed_11..55, summary_reports/, wifi_rl_logs/)
+│   ├── 01_topology_raytracing.ipynb         # Bài toán 1: Quy hoạch AP bằng FDTD Field Memoization, RF Graph & UQS
+│   ├── meep_wifi_sim.ipynb                  # Bài toán 1: Mô phỏng lan truyền trường điện từ FDTD (MEEP)
+│   ├── data_visualization.ipynb             # Xuất bản đồ nhiệt va chạm (collision_heatmap.png) & kiểm toán AI
+│   └── training_digital_twin.ipynb          # Bài toán 2: Huấn luyện PPO 5 Seeds × 360k bước & xuất báo cáo 300 DPI
+├── saved_models/
+│   ├── best_model.zip                       # Trọng số PPO hội tụ từ Digital Twin (người dùng tự train/đồng bộ)
+│   └── best_model_real_world.zip            # Trọng số PPO sau Online Fine-Tuning trên phần cứng Router thật
 ├── scripts/
-│   ├── setup_env.sh                         # Cài đặt môi trường ảo Python & thư viện trên Edge Server
+│   ├── setup_env.sh                         # Cài đặt môi trường ảo Python & thư viện trên Laptop Edge Server
+│   ├── enable_monitor_mode.sh               # Chuyển card USB Wi-Fi sang Monitor Mode (wlan0mon)
+│   ├── tshark_monitor.sh                    # Tiến trình chạy ngầm Tshark thu thập luồng đo Jitter & Packet Loss
 │   ├── verify_hardware_compat.py            # Kiểm chứng phần cứng OpenWrt/mt76 & Sonoff -> xuất JSON + CSV
 │   ├── auto_discover_aps.py                 # Quét đa luồng 50 workers tìm AP OpenWrt, BSSID & he_bss_color
 │   ├── setup_network.py                     # Zero-Touch Provisioning (Master, Dumb AP, Onboard Subnet, 802.11r)
-│   ├── calibrate_from_telemetry.py          # Hiệu chuẩn đối chiếu Digital Twin v3 với Telemetry thực tế
-│   └── enable_monitor_mode.sh               # Chuyển card USB Wi-Fi sang Monitor Mode (wlan0mon)
+│   └── calibrate_from_telemetry.py          # Hiệu chuẩn đối chiếu Digital Twin v3 với Telemetry thực tế
 ├── src/
 │   ├── envs/
 │   │   ├── digital_twin_env.py              # Lõi Continuous-Markov 4 tầng, RBF+Temporal Extractor & Guardrails
-│   │   └── real_router_env.py               # Môi trường Gym nối Router thật cho Online Fine-Tuning
+│   │   └── real_router_env.py               # Môi trường Gym kết nối Router thật cho Online Fine-Tuning (HIL)
 │   ├── modules/
 │   │   ├── radio_utils.py                   # Bộ parse iw info/dev/channels, aql_txq_limit, airtime_flags, hostapd.conf
-│   │   ├── telemetry.py                     # Cảm biến Dual-Mode (OpenWrt SSH Dual-Band & USB Sniffer Radiotap)
+│   │   ├── usb_sniffer.py                   # Module Scapy bắt gói tin 802.11/Radiotap & SmartChannelHopper qua USB Wi-Fi
+│   │   ├── telemetry.py                     # Trung tâm cảm biến Dual-Mode (OpenWrt SSH Dual-Band & USB Sniffer)
 │   │   ├── wifi_actuators.py                # Thực thi nguyên tử 7 vũ khí RRM, Readback Verify & VAP Pruning
-│   │   ├── beacon_bait_daemon.py            # Bơm Beacon mồi 802.11i RSN 25s & đánh thức/tỉa VAP thông minh
+│   │   ├── beacon_bait_daemon.py            # Bơm Beacon mồi 802.11i RSN mỗi 25s & đánh thức/tỉa VAP thông minh
 │   │   ├── failsafe_watchdog.py             # Vệ sĩ an toàn kép (Soft Rescue SSH & Hard Reboot Out-of-Band)
-│   │   ├── sonoff_controller.py             # Điều khiển ổ cắm Sonoff S26 R2 / S26AI DIY Mode (Port 8081)
-│   │   └── qoe_recorder.py                  # Daemon đo ngầm Latency P50/P95/P99, Jitter & Packet Loss
+│   │   ├── sonoff_controller.py             # Điều khiển ổ cắm thông minh Sonoff S26 R2 / S26AI DIY Mode (Port 8081)
+│   │   └── qoe_recorder.py                  # Daemon đo ngầm Latency P50/P95/P99, Jitter (RFC 3550) & Packet Loss
 │   ├── onboarding/
-│   │   └── app.py                           # Cổng Captive Portal định danh Giáo viên & ngắt kết nối qua ubus/iw
+│   │   └── app.py                           # Cổng Captive Portal (Flask) định danh Giáo viên & handover qua ubus/iw
 │   ├── rl_agent/
 │   │   ├── deploy_hil_agent.py              # Bộ điều phối vòng kín thời gian thực HILCoordinator (PPO + Guard)
 │   │   └── train.py                         # Online Sim-to-Real Continual Fine-Tuning trực tiếp trên Router thật
 │   └── utils/
-│       └── logger.py                        # AILogger ghi hộp đen quyết định 7D của AI ra CSV
+│       └── logger.py                        # AILogger ghi hộp đen quyết định 7D của AI ra ai_actions_log.csv
 ├── tests/
+│   ├── openwrt_vm/                          # Môi trường máy ảo OpenWrt kiểm thử tải & cứu hộ Fail-Safe
+│   │   ├── install_dependencies.sh          # Cài đặt gói phụ thuộc cho môi trường giả lập OpenWrt VM
+│   │   ├── setup_openwrt_vm.sh              # Tự động khởi tạo & cấu hình máy ảo OpenWrt
+│   │   ├── run_stress_test.sh               # Chạy kịch bản gây nghẽn mạng kiểm thử sức chịu đựng trên VM
+│   │   └── test_failsafe_stress.py          # Kiểm thử kích hoạt Soft Rescue & Hard Reboot dưới tải cực hạn
 │   ├── test_hw_parsers.py                   # Kiểm thử offline parser & actuator dựa trên output Router thật
 │   ├── test_physics_v3_jury_proof.py        # Kiểm thử toàn bộ các định luật vật lý & toán học lõi v3
-│   ├── test_pc_formula.py                   # Kiểm thử công thức xác suất va chạm tầng MAC
-│   └── test_sonoff_api.py                   # Kiểm thử kết nối & chu trình Power Cycle ổ cắm Sonoff S26
+│   ├── test_pc_formula.py                   # Kiểm thử công thức xác suất va chạm tầng MAC (p_c)
+│   ├── test_sonoff_api.py                   # Kiểm thử kết nối mDNS & chu trình Power Cycle ổ cắm Sonoff S26
+│   ├── test_ssh.py                          # Kiểm thử kết nối SSH Paramiko an toàn chống Zombie Sessions
+│   ├── test_sniff.py                        # Kiểm thử bắt gói tin 802.11 trên card USB Wi-Fi Monitor Mode
+│   ├── test_controller.py                   # Kiểm thử gửi lệnh điều khiển UCI/iw tới Router OpenWrt
+│   └── test_efficiency.py                   # Kiểm thử định lượng chỉ số hiệu quả tổng hợp M >> N
+├── wifi_rl_logs/                            # Nhật ký huấn luyện (*.monitor.csv, evaluations.npz) & ảnh biểu đồ
+│                                            # (collision_heatmap.png, ai_actions_audit.png, learning_curve_plot.png...)
 ├── dashboard.py                             # Trạm chỉ huy thời gian thực (Streamlit Port 8501)
 ├── visualize_qoe.py                         # Công cụ vẽ & xuất báo cáo PNG đánh giá cam kết QoE SLA
-├── .env.example                             # File mẫu cấu hình biến môi trường (copy thành .env trước khi dùng)
-├── .gitignore
+├── .env                                     # Biến môi trường & mật khẩu phần cứng thật (nằm trong .gitignore)
+├── .env.example                             # File mẫu cấu hình biến môi trường công khai trên GitHub
+├── .gitignore                               # Loại trừ .env, .venv/, env/, __pycache__/, data/ & saved_models/
+├── LICENSE                                  # Giấy phép mã nguồn mở của dự án
+├── README.md                                # Tài liệu kỹ thuật, kết quả thực nghiệm & hướng dẫn triển khai
 └── requirements.txt                         # Danh sách thư viện Python cho Laptop Edge Server
 ```
 

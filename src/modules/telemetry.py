@@ -66,7 +66,7 @@ class MultiAPTelemetryETL:
 
         self.raw_tshark_path = "data/raw/tshark_raw.txt"
         self.processed_json_path = "data/processed/per_ap_state.json"
-        self.history_csv_path = "data/processed/telemetry_history.csv"
+        self.history_csv_path = "data/raw/telemetry_history.csv"
 
         os.makedirs(os.path.dirname(self.raw_tshark_path), exist_ok=True)
         os.makedirs(os.path.dirname(self.processed_json_path), exist_ok=True)
